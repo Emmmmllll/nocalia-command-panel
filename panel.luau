@@ -507,6 +507,16 @@ cfg = function(key)
 end
 
 local function writeSetting(key, literal, value)
+  local saved = noctalia.getConfig(key)
+  local same = saved == value or (type(saved) == "number" and type(value) == "number" and math.abs(saved - value) < 1e-6)
+  if same then
+    -- Back at the saved value: nothing to write (avoids a needless plugin reload).
+    if pendingSettings[key] then
+      pendingSettings[key] = nil
+      table.remove(pendingOrder, table.find(pendingOrder, key))
+    end
+    return
+  end
   if not pendingSettings[key] then
     table.insert(pendingOrder, key)
   end
@@ -638,10 +648,14 @@ local function startEdit(entry)
     text = v ~= nil and tostring(v) or ""
   end
   searchGen += 1
-  editing = { uid = entry.uid, entry = entry, text = text, gen = searchGen }
+  -- orig: value before editing (number steps are applied live and reverted on close);
+  -- origText: what the field started with (unchanged fields are not saved again).
+  editing = { uid = entry.uid, entry = entry, text = text, gen = searchGen, orig = v, origText = text }
 end
 
-local function commitEdit()
+-- Enter, Up/Down/Tab and clicking elsewhere save the field. With onlyIfChanged an
+-- untouched field is left without running its setter.
+local function commitEdit(onlyIfChanged)
   local e = editing
   editing = nil
   searchGen += 1
@@ -649,6 +663,10 @@ local function commitEdit()
     return
   end
   local n = e.entry.node
+  if onlyIfChanged and e.text == e.origText then
+    render()
+    return
+  end
   if n.kind == "number" then
     local v = tonumber(e.text)
     if v then
@@ -664,11 +682,6 @@ local function commitEdit()
     return
   end
   render()
-end
-
-local function cancelEdit()
-  editing = nil
-  searchGen += 1
 end
 
 local function optionIndex(entry, list)
@@ -1012,11 +1025,11 @@ local function rowFor(i, entry, selected)
     border = selected and "primary/0.45" or "#00000000",
     borderWidth = 1,
     onClick = function()
-      -- A click anywhere outside the field ends editing (unsaved text is dropped,
-      -- like Up/Down). On the edited row itself that is all it does.
+      -- A click anywhere outside the field ends editing and saves it (like Up/Down).
+      -- On the edited row itself that is all it does.
       if editing then
         local same = editing.uid == entry.uid
-        cancelEdit()
+        commitEdit(true)
         if same then
           top().sel = i
           render()
@@ -1188,7 +1201,7 @@ local function handleKey(chord)
   end
   if editing then
     if chord == "Up" or chord == "Down" or chord == "Tab" or chord == "shift+ISO_Left_Tab" then
-      cancelEdit()
+      commitEdit(true)
       move((chord == "Up" or chord == "shift+ISO_Left_Tab") and -1 or 1)
     elseif (chord == "Left" or chord == "Right") and editing.entry.node.kind == "number" then
       stepEdit(chord == "Left" and -1 or 1)
@@ -1333,6 +1346,14 @@ function onClose()
   renderQueued = false
   panel.setNeedsFrameTick(false)
   closing = false
+  -- Closing (Escape, outside click, Super+P) while editing discards the edit: number
+  -- steps were applied live, so the value from before editing is restored.
+  local e = editing
+  editing = nil
+  if e and e.entry.node.kind == "number" and type(e.orig) == "number" and values[e.uid] ~= e.orig then
+    values[e.uid] = e.orig
+    pcall(e.entry.node.set, e.orig, makeCtx(e.entry))
+  end
   flushSettings()
   -- Every close (Escape, Super+P, outside click, running an action) starts over.
   resetToRoot()

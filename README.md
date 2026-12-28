@@ -67,15 +67,21 @@ noctalia msg panel-toggle emmmmllll/command-palette:panel
 | Left | Back one level |
 | Right | Open a category or a choice list |
 | Enter | Open a category, run an action, flip a toggle, open a choice list, or edit a text or number field |
-| In a field: Enter | Save. Nothing is written before Enter |
-| In a field: Up / Down | Leave the field without saving |
+| In a field: Enter | Save and leave the field |
+| In a field: Up / Down, Tab / Shift+Tab | Save, leave the field and move the selection |
 | In a number field: Left / Right | Step the value; applied immediately (e.g. volume) |
 | Alt+Left / Alt+Up | Back |
 | Ctrl+R | Reload the current list and re-read values |
-| Escape | Close the palette |
+| Escape | Close the palette. A field being edited is **not** saved: typed text is dropped and a stepped number goes back to its value from before editing |
 
 With the mouse: click a row to activate it; toggles and sliders work directly; the
-header has back and close buttons.
+header has back and close buttons. While a number is edited, the `‹` `›` buttons next to
+the field step it and the slider stays visible. Clicking anywhere else on the row, or on
+another row, saves the field and leaves it.
+
+Changes to the palette's own settings (see [Settings](#settings)) are written when the
+palette closes, because Noctalia reloads a plugin whenever its settings change, which would
+close the open palette.
 
 ### Screenshots
 
@@ -181,6 +187,8 @@ monitor focus. The state survives restarts.
 
 Edit them in the palette under **Command Palette › Settings**, or in Noctalia's settings
 window (Settings › Plugins, gear icon on this plugin). Both write the same values.
+Changes made in the palette are saved when it closes; until then the palette shows the new
+values, and a changed blackout opacity is already previewed on the dimmed monitors.
 
 | Setting | Type | Default | Description |
 | --- | --- | --- | --- |
