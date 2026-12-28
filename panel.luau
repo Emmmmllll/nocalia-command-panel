@@ -429,7 +429,7 @@ local function startEdit(entry)
   local v = values[entry.uid]
   local text = ""
   if n.kind == "number" then
-    text = v ~= nil and tostring(v) or ""
+    text = type(v) == "number" and tostring(v) or ""
   elseif n.kind == "text" and not n.password then
     text = v ~= nil and tostring(v) or ""
   end
@@ -568,7 +568,7 @@ local function adjust(entry, dir)
     end
   elseif n.kind == "number" then
     local v = values[entry.uid]
-    if v == nil then
+    if type(v) ~= "number" then
       return
     end
     local step = n.step or 1
@@ -632,6 +632,9 @@ end
 local function valueText(entry)
   local n, v = entry.node, values[entry.uid]
   if n.kind == "number" then
+    if v == false then
+      return "n/a"
+    end
     return v ~= nil and (tostring(v) .. (n.unit or "")) or "…"
   elseif n.kind == "choice" then
     if v == nil then
@@ -691,8 +694,8 @@ local function rightSide(entry, selected)
         min = n.min or 0,
         max = n.max or 100,
         step = n.step or 1,
-        value = v or (n.min or 0),
-        enabled = v ~= nil,
+        value = type(v) == "number" and v or (n.min or 0),
+        enabled = type(v) == "number",
         width = 150,
         controlSize = "sm",
         onChange = function(s)
@@ -882,7 +885,11 @@ function render()
         end
       end,
     }),
-    ui.scroll({ height = visibleRows * ROW_H, gap = 4, revealKey = sel and ("row-" .. sel.uid) or nil }, rows),
+    -- A scroll sizes itself to its content in a content-height panel; the fixed-height
+    -- column around it is what caps the list at MAX_ROWS.
+    ui.column({ height = visibleRows * ROW_H }, {
+      ui.scroll({ flexGrow = 1, gap = 4, revealKey = sel and ("row-" .. sel.uid) or nil }, rows),
+    }),
     ui.separator({}),
     ui.row({ gap = 14, align = "center" }, footer),
   }))

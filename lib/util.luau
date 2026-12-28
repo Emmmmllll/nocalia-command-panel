@@ -36,11 +36,39 @@ end
 
 -- Run a command. `cmd` is a shell string or an argv table.
 -- cb(stdout, exitCode, result) when given; otherwise fire-and-forget.
+--
+-- Noctalia allows at most 8 captured async commands per entry and rejects the rest,
+-- so captured commands are queued and at most MAX_IN_FLIGHT run at once.
+local MAX_IN_FLIGHT = 6
+local inFlight = 0
+local queue = {}
+
+local pump
+
+local function start(job)
+  inFlight += 1
+  local ok = noctalia.runAsync(job.cmd, function(r)
+    inFlight -= 1
+    pump()
+    job.cb(r.stdout or "", r.exitCode, r)
+  end, job.timeoutMs)
+  if not ok then
+    inFlight -= 1
+    job.cb("", -1, { stdout = "", stderr = "could not start command", exitCode = -1, timedOut = false })
+  end
+end
+
+pump = function()
+  while inFlight < MAX_IN_FLIGHT and #queue > 0 do
+    start(table.remove(queue, 1))
+  end
+end
+
 function M.run(cmd, cb, timeoutMs)
   if cb then
-    return noctalia.runAsync(cmd, function(r)
-      cb(r.stdout or "", r.exitCode, r)
-    end, timeoutMs or 8000)
+    table.insert(queue, { cmd = cmd, cb = cb, timeoutMs = timeoutMs or 8000 })
+    pump()
+    return true
   end
   return noctalia.runAsync(cmd)
 end

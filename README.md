@@ -7,6 +7,8 @@ fields and choices. The command tree covers most `noctalia msg` features and can
 be extended with your own commands through a JSON file. It also ships a
 single-monitor mode that blacks out every monitor except the focused one.
 
+![Command palette](screenshots/root.png)
+
 ## Plugin
 
 | Field | Value |
@@ -61,6 +63,12 @@ noctalia msg panel-toggle emmmmllll/command-palette:panel
 
 With the mouse: click a row to activate it; toggles and sliders work directly; the
 header has back and close buttons.
+
+### Screenshots
+
+| Network | Audio | Display |
+| --- | --- | --- |
+| ![Network](screenshots/network.png) | ![Audio](screenshots/audio.png) | ![Display](screenshots/display.png) |
 
 ### Built-in categories
 

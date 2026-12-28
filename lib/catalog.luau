@@ -576,9 +576,11 @@ function M.build(env)
         noctalia.nightlight.setForce(v)
       end),
       num("brightness", "Brightness", "brightness-up", function(cb)
-        U.run({ "brightnessctl", "-m", "info" }, function(out, code)
+        -- -c backlight: without it brightnessctl may pick a keyboard LED.
+        -- false = no backlight device (desktop monitors), shown as "n/a".
+        U.run({ "brightnessctl", "-m", "-c", "backlight", "info" }, function(out, code)
           local pct = code == 0 and string.match(out, ",(%d+)%%,") or nil
-          cb(pct and tonumber(pct) or nil)
+          cb(pct and tonumber(pct) or false)
         end)
       end, function(v)
         U.msg({ "brightness-set", tostring(v) .. "%" })
