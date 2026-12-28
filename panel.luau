@@ -236,9 +236,26 @@ local function norm(s)
   return (string.gsub(string.lower(s or ""), "[^%w]", ""))
 end
 
+-- Lower-cased / normalized strings are computed once per node (search runs over the
+-- whole tree on every keystroke, inside a 12 ms callback budget).
+local function searchCache(n)
+  local c = n._search
+  if not c then
+    local title = string.lower(n.title or "")
+    local kw = string.lower((n.keywords or "") .. " " .. (n.id or "") .. " " .. (n.subtitle or ""))
+    local kwWords = {}
+    for word in string.gmatch(kw, "[%w%-]+") do
+      table.insert(kwWords, norm(word))
+    end
+    c = { title = title, nt = norm(title), kwWords = kwWords, nkw = norm(kw) }
+    n._search = c
+  end
+  return c
+end
+
 local function wordScore(w, n, path)
-  local title = string.lower(n.title or "")
-  local nt, nw = norm(title), norm(w)
+  local c = searchCache(n)
+  local title, nt, nw = c.title, c.nt, norm(w)
   if nw == "" then
     return 0
   end
@@ -253,13 +270,12 @@ local function wordScore(w, n, path)
   if string.find(nt, nw, 1, true) then
     return 600
   end
-  local kw = string.lower((n.keywords or "") .. " " .. (n.id or "") .. " " .. (n.subtitle or ""))
-  for word in string.gmatch(kw, "[%w%-]+") do
-    if string.sub(norm(word), 1, #nw) == nw then
+  for _, word in ipairs(c.kwWords) do
+    if string.sub(word, 1, #nw) == nw then
       return 450
     end
   end
-  if string.find(norm(kw), nw, 1, true) then
+  if string.find(c.nkw, nw, 1, true) then
     return 350
   end
   if string.find(norm(path), nw, 1, true) then
@@ -595,7 +611,7 @@ local function openChoice(entry)
           table.insert(out, {
             id = "opt-" .. U.slug(tostring(o.value)),
             title = o.label or tostring(o.value),
-            subtitle = (o.label ~= o.value) and tostring(o.value) or nil,
+            subtitle = (not n.hideOptionValues and o.label ~= o.value) and tostring(o.value) or nil,
             glyph = isCur and "check" or "point",
             kind = "action",
             close = false,
@@ -933,7 +949,7 @@ function render()
           itemsDirty = true
           fr.sel = 1
           confirmUid = nil
-          render()
+          requestRender()
         end
       end,
     }),
@@ -1058,7 +1074,12 @@ function onFrameTick(_dt)
     end
   end
   if renderQueued then
-    render()
+    if itemsDirty then
+      -- Searching and drawing each get their own frame (and CPU budget).
+      computeItems()
+    else
+      render()
+    end
   end
   if not held and not renderQueued then
     panel.setNeedsFrameTick(false)
@@ -1102,7 +1123,8 @@ function onOpen(context)
   searchGen += 1
   lastRefresh = noctalia.nowMs()
   panel.setWantsSecondTicks(true)
-  render()
+  -- buildRoot + preload already used this callback's budget; draw on the next frame.
+  requestRender()
 end
 
 function onClose()

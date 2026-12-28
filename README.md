@@ -90,6 +90,9 @@ Add your own entries under **Command Palette › Manage custom commands**:
 - Opening an entry shows an editor with the fields for its type (title, type, the
   category it appears in, icon, commands, config path, range, options, …).
   Categories can be edited recursively, including their children.
+- **Move to** moves an entry to the top level or into another custom category (not into
+  itself or its own sub-categories). Entries moved into a category drop their "Show in"
+  placement, which only applies to top-level entries.
 - **Delete command** removes it (press Enter twice).
 
 Changes are saved to the JSON file named by the `commands_file` setting (default

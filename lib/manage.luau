@@ -267,6 +267,119 @@ local function parentOptions(env)
   end
 end
 
+-- ── moving between categories ───────────────────────────────────────────────
+
+local function encodePath(path)
+  return table.concat(path, "/")
+end
+
+local function decodePath(s)
+  local path = {}
+  for part in string.gmatch(s or "", "[^/]+") do
+    table.insert(path, tonumber(part))
+  end
+  return path
+end
+
+local function isCategory(item)
+  return type(item) == "table" and (item.type == "category" or (item.type == nil and item.children ~= nil))
+end
+
+-- Every custom category in the file as { path = {i, j, ...}, label = "Dev › Tools" }.
+local function customCategories(list, path, label, out)
+  for i, item in ipairs(list or {}) do
+    if isCategory(item) then
+      local p = append(path, i)
+      local l = label and (label .. " › " .. tostring(item.title or "Untitled")) or tostring(item.title or "Untitled")
+      table.insert(out, { path = p, label = l })
+      customCategories(item.children, p, l, out)
+    end
+  end
+  return out
+end
+
+-- True when `prefix` is `path` itself or one of its ancestors.
+local function startsWith(path, prefix)
+  if #prefix > #path then
+    return false
+  end
+  for i = 1, #prefix do
+    if path[i] ~= prefix[i] then
+      return false
+    end
+  end
+  return true
+end
+
+-- "Move to": the item's list path is its location ("" = top level).
+local function fieldMove(env, listPath, index)
+  local selfPath = append(listPath, index)
+  return {
+    id = "f-move",
+    title = "Move to",
+    glyph = "folder-symlink",
+    kind = "choice",
+    subtitle = "Top level or another custom category",
+    hideOptionValues = true,
+    options = function(cb)
+      local data = readData(env.file)
+      local out = { { value = "", label = "Top level" } }
+      if data then
+        for _, c in ipairs(customCategories(data.items, {}, nil, {})) do
+          -- Not into itself or one of its own sub-categories.
+          if not startsWith(c.path, selfPath) then
+            table.insert(out, { value = encodePath(c.path), label = c.label })
+          end
+        end
+      end
+      cb(out)
+    end,
+    get = function(cb)
+      cb(encodePath(listPath))
+    end,
+    set = function(v, ctx)
+      local dest = decodePath(v)
+      if encodePath(dest) == encodePath(listPath) then
+        return
+      end
+      if startsWith(dest, selfPath) then
+        noctalia.notifyError("Custom commands", "A category cannot be moved into itself")
+        return
+      end
+      local data, err = readData(env.file)
+      if not data then
+        noctalia.notifyError("Custom commands", tostring(err))
+        return
+      end
+      local src = resolveList(data, listPath)
+      local item = src and src[index]
+      -- Resolve the destination before removing: table references stay valid while
+      -- indices after `index` in the source list shift.
+      local destList = resolveList(data, dest)
+      if type(item) ~= "table" or not destList then
+        return
+      end
+      -- Label before removing: removal can shift the destination's index path.
+      local where = "top level"
+      for _, c in ipairs(customCategories(data.items, {}, nil, {})) do
+        if encodePath(c.path) == encodePath(dest) then
+          where = c.label
+        end
+      end
+      table.remove(src, index)
+      if #dest > 0 then
+        item.parent = nil -- only top-level entries are placed into built-in categories
+      end
+      table.insert(destList, item)
+      writeData(env.file, data)
+      generation += 1
+      noctalia.notify("Custom commands", tostring(item.title or "Command") .. " moved to " .. where)
+      -- The editor's index path is stale now; leave it.
+      ctx.back()
+    end,
+  }
+end
+
 -- ── lists and editors ───────────────────────────────────────────────────────
 
 local buildList -- forward
@@ -282,6 +395,7 @@ local function buildEditor(env, listPath, index, item)
   local fields = {
     fieldText(env, listPath, index, "title", "Title", "heading", { required = true }),
     fieldChoice(env, listPath, index, "type", "Type", "category", TYPES, { default = "action", onChange = rebuild }),
+    fieldMove(env, listPath, index),
   }
   if #listPath == 0 then
     table.insert(fields, fieldChoice(env, listPath, index, "parent", "Show in", "folder", parentOptions(env), {
