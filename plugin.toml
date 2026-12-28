@@ -1,17 +1,11 @@
 # Command palette for Noctalia: a keyboard-driven, searchable tree of settings and
-# commands (Super+P). Categories open "one tab deeper" inside the same panel.
-#
-#   panel.luau    - the palette UI (search, navigation, inline editors)
-#   service.luau  - Super+P toggle, single-monitor mode
-#   blackout.luau - per-output black overlay used by single-monitor mode
-#   lib/          - catalog (built-in commands) + custom JSON commands loader
 #
 # Toggle:  noctalia msg plugin emmmmllll/command-palette:service all toggle
 # Single:  noctalia msg plugin emmmmllll/command-palette:service all single-monitor-toggle
 
 id = "emmmmllll/command-palette"
 name = "Command Palette"
-version = "2.2.0"
+version = "3.0.0"
 plugin_api = 56
 author = "Emmmmllll"
 license = "MIT"
