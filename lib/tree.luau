@@ -430,6 +430,7 @@ convert = function(spec, defaults)
         glyph = spec.glyph or "folder",
         keywords = spec.keywords,
         kind = "category",
+        requires = Custom.requiresList(spec.requires),
         children = convertList(spec.children, defaults),
       }
     else

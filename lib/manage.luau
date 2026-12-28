@@ -368,6 +368,13 @@ local function buildEditor(env, id, item)
   table.insert(fields, fieldDisplay(env, id, "subtitle", "Subtitle", "text-caption", { placeholder = "Second line under the title" }))
   table.insert(fields, fieldDisplay(env, id, "glyph", "Icon", "icons", { placeholder = "Tabler icon name, e.g. terminal-2" }))
   table.insert(fields, fieldDisplay(env, id, "keywords", "Search keywords", "search", { placeholder = "Extra words that find this command" }))
+  if not item.builtin then
+    table.insert(fields, fieldText(env, id, "requires", "Requires", "package", {
+      list = true,
+      placeholder = "Commands it needs, e.g. docker, jq",
+      subtitle = "Greyed out in the palette when one of them is not installed",
+    }))
+  end
 
   if isCat then
     table.insert(fields, {
@@ -489,6 +496,15 @@ local function listEntry(env, spec)
   end
   if spec.enabled == false then
     table.insert(flags, "disabled")
+  end
+  local requires = spec.builtin and env.defaults[spec.builtin] and env.defaults[spec.builtin].requires
+    or (not spec.builtin and spec.requires)
+  if type(requires) == "table" then
+    for _, tool in ipairs(requires) do
+      if not noctalia.commandExists(tool) then
+        table.insert(flags, tool .. " missing")
+      end
+    end
   end
   if kind == "category" then
     local n = #(spec.children or {})

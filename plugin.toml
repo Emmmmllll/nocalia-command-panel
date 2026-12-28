@@ -11,14 +11,15 @@
 
 id = "emmmmllll/command-palette"
 name = "Command Palette"
-version = "2.1.0"
+version = "2.2.0"
 plugin_api = 56
 author = "Emmmmllll"
 license = "MIT"
 icon = "command"
 description = "Keyboard-driven, searchable palette for Noctalia settings and custom commands, plus a single-monitor mode."
 tags = ["panel", "service", "utility", "system", "niri"]
-dependencies = ["nmcli", "bluetoothctl", "wpctl", "pactl", "powerprofilesctl", "brightnessctl", "niri", "systemd-inhibit"]
+# All optional: entries whose tool is missing are greyed out (see README "Requirements").
+dependencies = ["nmcli", "nm-connection-editor", "bluetoothctl", "wpctl", "pactl", "powerprofilesctl", "brightnessctl", "niri", "systemd-inhibit"]
 
 [[setting]]
 key = "commands_file"

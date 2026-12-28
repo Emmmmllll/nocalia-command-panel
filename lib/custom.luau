@@ -139,6 +139,23 @@ local function options(spec)
   return {}
 end
 
+-- "requires": ["docker"] or "docker, jq" -> { "docker", "jq" } (nil when empty).
+function M.requiresList(v)
+  local out = {}
+  if type(v) == "table" then
+    for _, t in ipairs(v) do
+      if type(t) == "string" and U.trim(t) ~= "" then
+        table.insert(out, U.trim(t))
+      end
+    end
+  elseif type(v) == "string" then
+    for t in string.gmatch(v, "[^,%s]+") do
+      table.insert(out, t)
+    end
+  end
+  return #out > 0 and out or nil
+end
+
 local function toNode(spec)
   if type(spec) ~= "table" or type(spec.title) ~= "string" then
     return nil
@@ -161,6 +178,7 @@ local function toNode(spec)
     unit = spec.unit,
     password = spec.password == true,
     placeholder = spec.placeholder,
+    requires = M.requiresList(spec.requires),
   }
   if kind == "category" then
     node.children = {}

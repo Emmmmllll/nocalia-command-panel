@@ -101,8 +101,31 @@ local function requestRender()
   end
 end
 
+-- Optional external tools (node.requires). Looked up once per open, so a tool
+-- installed while the shell runs is picked up the next time the palette opens.
+local toolCache = {}
+
+local function missingTools(node)
+  if not node.requires then
+    return nil
+  end
+  local missing = nil
+  for _, tool in ipairs(node.requires) do
+    local ok = toolCache[tool]
+    if ok == nil then
+      ok = noctalia.commandExists(tool)
+      toolCache[tool] = ok
+    end
+    if not ok then
+      missing = missing or {}
+      table.insert(missing, tool)
+    end
+  end
+  return missing
+end
+
 local function ensureLoaded(node, force)
-  if not node.load or loading[node._uid] then
+  if not node.load or loading[node._uid] or missingTools(node) then
     return
   end
   if loaded[node._uid] and not force then
@@ -142,15 +165,19 @@ end
 
 -- ── values ──────────────────────────────────────────────────────────────────
 
--- A getter reports "not available here" (e.g. brightness without a backlight) by
--- returning false. Toggles are excluded: for them false simply means "off".
+-- Unavailable entries are greyed out, sorted last and inert: a required tool is
+-- missing, or a getter reported "not available here" by returning false (e.g.
+-- brightness without a backlight). For toggles false simply means "off".
 local function isUnavailable(uid, node)
+  if missingTools(node) then
+    return true
+  end
   return values[uid] == false and node.kind ~= "toggle"
 end
 
 local function fetchValue(entry, force)
   local n, uid = entry.node, entry.uid
-  if not n.get or pendingGet[uid] then
+  if not n.get or pendingGet[uid] or missingTools(n) then
     return
   end
   if values[uid] ~= nil and not force then
@@ -828,7 +855,13 @@ end
 local function rowFor(i, entry, selected)
   local n = entry.node
   local unavailable = isUnavailable(entry.uid, n)
-  local subtitle = unavailable and "Not available on this system" or n.subtitle
+  local missing = missingTools(n)
+  local subtitle = n.subtitle
+  if missing then
+    subtitle = "Requires " .. table.concat(missing, ", ") .. " (not installed)"
+  elseif unavailable then
+    subtitle = "Not available on this system"
+  end
   if entry.path and entry.path ~= "" then
     subtitle = entry.path .. (subtitle and ("  ·  " .. subtitle) or "")
   end
@@ -1149,6 +1182,7 @@ end
 -- Building the tree (file load, migration, auto-add) gets a frame of its own;
 -- searching and drawing follow in the next frames (12 ms budget per callback).
 finishOpen = function(context)
+  toolCache = {}
   buildRoot()
   values = {}
   setAt = {}

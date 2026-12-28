@@ -19,17 +19,24 @@ single-monitor mode that blacks out every monitor except the focused one.
 
 ## Requirements
 
-- `nmcli` (NetworkManager): Wi-Fi networks, VPN and connections.
-- `bluetoothctl` (BlueZ): Bluetooth devices.
-- `wpctl` (WirePlumber) and `pactl` (PipeWire/PulseAudio): volume, mute and audio devices.
-- `powerprofilesctl` (power-profiles-daemon): power profile.
-- `brightnessctl`: reading the brightness value.
-- `systemd-inhibit` (systemd): reading whether caffeine is on (Noctalia's caffeine holds a
-  logind idle inhibitor).
-- `niri`: focusing monitors. Single-monitor mode follows focus through the niri event
-  stream; on other compositors it falls back to polling the focused output once per second.
+Only Noctalia itself is required. Every external tool below is **optional**: when one is
+not installed, the entries that need it are shown greyed out at the end of their list
+("Requires … (not installed)") and do nothing; everything else keeps working. Tools are
+looked up each time the palette opens, so installing one takes effect on the next open.
 
-A missing tool only disables the items that need it.
+| Tool | Used for |
+| --- | --- |
+| `nmcli` (NetworkManager) | Wi-Fi networks, VPN, connections, "Network connected" |
+| `nm-connection-editor` | "Connection editor" |
+| `bluetoothctl` (BlueZ) | Bluetooth devices and scanning |
+| `wpctl` (WirePlumber) | Volume and mute for output and microphone |
+| `pactl` (PipeWire/PulseAudio) | Output and input device |
+| `powerprofilesctl` (power-profiles-daemon) | Power profile |
+| `brightnessctl` | Reading the brightness value |
+| `systemd-inhibit` (systemd) | Reading whether caffeine is on (Noctalia's caffeine holds a logind idle inhibitor) |
+| `niri` | "Focus monitor", the keyboard layout choice; single-monitor mode follows focus through the niri event stream and falls back to polling the focused output elsewhere |
+
+Custom commands can declare their own optional tools with `requires`.
 
 ## Usage
 
@@ -158,6 +165,7 @@ deleted them. The file is created on first use, including the extras from
 | `min`, `max`, `step`, `unit` | Number |
 | `options`, `options_cmd` | Choice: a list (strings or `{ "value", "label" }`), or a command printing one option per line |
 | `password`, `placeholder` | Text |
+| `requires` | Commands the entry needs, e.g. `["docker"]`; when one is missing the entry is greyed out |
 | `parent` | Only for top-level entries in hand-written files: the built-in key or custom id of the category to move the entry into on the next load |
 | `removed` | Built-in keys you deleted; they are not added back |
 

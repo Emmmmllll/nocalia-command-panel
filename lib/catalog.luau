@@ -519,6 +519,50 @@ local function keyboardLayout()
   end, { keywords = "tastatur layout sprache", hideOptionValues = true })
 end
 
+-- ── optional tools ──────────────────────────────────────────────────────────
+
+-- External tools are optional: an entry whose tools are missing is shown greyed out
+-- ("Requires … (not installed)") instead of failing. Keys are built-in keys (id paths).
+local REQUIRES = {
+  ["network/wifi-networks"] = { "nmcli" },
+  ["network/vpn"] = { "nmcli" },
+  ["network/connections"] = { "nmcli" },
+  ["network/network-toggle"] = { "nmcli" },
+  ["network/nm-editor"] = { "nm-connection-editor" },
+  ["bluetooth/bt-devices"] = { "bluetoothctl" },
+  ["audio/volume"] = { "wpctl" },
+  ["audio/mute"] = { "wpctl" },
+  ["audio/mic-volume"] = { "wpctl" },
+  ["audio/mic-mute"] = { "wpctl" },
+  ["audio/sink"] = { "pactl" },
+  ["audio/source"] = { "pactl" },
+  ["display/brightness"] = { "brightnessctl" },
+  ["display/monitors"] = { "niri" },
+  ["display/caffeine"] = { "systemd-inhibit" },
+  ["session/power-profile"] = { "powerprofilesctl" },
+}
+
+local function applyRequires(root)
+  local function walk(node, prefix)
+    for _, c in ipairs(node.children or {}) do
+      local key = prefix and (prefix .. "/" .. c.id) or c.id
+      if REQUIRES[key] then
+        c.requires = REQUIRES[key]
+      end
+      walk(c, key)
+    end
+  end
+  walk(root, nil)
+  -- The niri layout choice needs niri; the cycling fallback only needs Noctalia.
+  for _, cat in ipairs(root.children) do
+    for _, c in ipairs(cat.children or {}) do
+      if c.id == "kb-layout" and c.kind == "choice" then
+        c.requires = { "niri" }
+      end
+    end
+  end
+end
+
 -- ── tree ────────────────────────────────────────────────────────────────────
 
 -- The default command tree. Its static nodes become built-in entries of the commands
@@ -795,6 +839,7 @@ function M.build(env)
       },
     }, { keywords = "shell" }),
   })
+  applyRequires(root)
   return root
 end
 
