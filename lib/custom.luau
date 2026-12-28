@@ -1,25 +1,13 @@
 --!nonstrict
--- Custom commands from a JSON file (path from the `commands_file` setting).
+-- Runtime nodes for custom (non built-in) entries of the commands file.
+-- The file format and the tree around these entries are handled by tree.luau.
 --
--- {
---   "items": [
---     { "title": "...", "type": "action|toggle|number|text|choice|category",
---       "parent": "network",            -- id path of a built-in category ("noctalia/panels"); default: root
---       "id": "...", "subtitle": "...", "glyph": "tabler-icon", "keywords": "extra search words",
---       "children": [ ... ],            -- category
---       "run": "shell" | ["argv", ...], -- action
---       "ipc": "noctalia msg args",     -- action (alternative to run)
---       "confirm": true, "close": false,
---       "config": "dotted.path",        -- get + set a Noctalia config value
---       "get": "shell printing the value",
---       "set": "shell using {value}" | ["argv", "{value}"],
---       "on": "...", "off": "...",      -- toggle (instead of set)
---       "min": 0, "max": 100, "step": 5, "unit": "%",
---       "options": ["a", {"value": "b", "label": "B"}], "options_cmd": "shell, one option per line",
---       "password": true, "placeholder": "...",
---       "builtin": "single-monitor" }   -- toggle wired to a feature of this plugin
---   ]
--- }
+-- Entry fields:
+--   "title", "type": "action|toggle|number|text|choice", "id", "subtitle", "glyph", "keywords",
+--   "run": "shell" | ["argv", ...], "ipc": "noctalia msg args", "confirm", "close",
+--   "config": "dotted.path", "get": "shell", "set": "shell with {value}" | ["argv", "{value}"],
+--   "on" / "off" (toggle), "get_exit" (toggle), "min", "max", "step", "unit" (number),
+--   "options": [...] / "options_cmd" (choice), "password", "placeholder" (text)
 
 local U = require("./util.luau")
 local C = require("./catalog.luau")
@@ -151,14 +139,6 @@ local function options(spec)
   return {}
 end
 
--- Plugin features a custom toggle can be wired to with "builtin": "<name>".
--- Filled by M.attach from the env the panel passes in.
-local builtins = {}
-
-M.BUILTINS = {
-  { value = "single-monitor", label = "Single monitor mode" },
-}
-
 local function toNode(spec)
   if type(spec) ~= "table" or type(spec.title) ~= "string" then
     return nil
@@ -205,14 +185,6 @@ local function toNode(spec)
         runCmd(spec.run, "", spec.title)
       end
     end
-  elseif kind == "toggle" and type(spec.builtin) == "string" and spec.builtin ~= "" then
-    local b = builtins[spec.builtin]
-    if not b then
-      return nil
-    end
-    node.builtin = spec.builtin
-    node.get = b.get
-    node.set = b.set
   elseif kind == "toggle" or kind == "number" or kind == "text" or kind == "choice" then
     node.get = getter(spec, kind)
     node.set = setter(spec, kind)
@@ -230,56 +202,6 @@ local function toNode(spec)
   return node
 end
 
-local function findById(node, path)
-  local cur = node
-  for part in string.gmatch(path, "[^/]+") do
-    local nextNode = nil
-    for _, c in ipairs(cur.children or {}) do
-      if c.id == part then
-        nextNode = c
-        break
-      end
-    end
-    if not nextNode then
-      return nil
-    end
-    cur = nextNode
-  end
-  return cur
-end
-
--- env.builtins = { ["single-monitor"] = { get(cb), set(bool) } }
--- Returns (count, errorMessage?).
-function M.attach(root, path, env)
-  builtins = (env and env.builtins) or {}
-  path = noctalia.expandPath(path or "")
-  if path == "" or not noctalia.fileExists(path) then
-    return 0, nil
-  end
-  local raw, err = noctalia.readFile(path)
-  if not raw then
-    return 0, err
-  end
-  local data, derr = noctalia.json.decode(raw)
-  if type(data) ~= "table" then
-    return 0, "invalid JSON: " .. tostring(derr)
-  end
-  local items = data.items or data
-  local count = 0
-  for _, spec in ipairs(items) do
-    local node = toNode(spec)
-    if node then
-      local parent = (type(spec.parent) == "string" and spec.parent ~= "") and findById(root, spec.parent) or root
-      parent = parent or root
-      if parent.kind ~= "category" then
-        parent = root
-      end
-      parent.children = parent.children or {}
-      table.insert(parent.children, node)
-      count += 1
-    end
-  end
-  return count, nil
-end
+M.toNode = toNode
 
 return M

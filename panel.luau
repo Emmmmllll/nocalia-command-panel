@@ -13,7 +13,7 @@
 
 local U = require("./lib/util.luau")
 local Catalog = require("./lib/catalog.luau")
-local Custom = require("./lib/custom.luau")
+local Tree = require("./lib/tree.luau")
 local Manage = require("./lib/manage.luau")
 
 local ROW_H = 50
@@ -42,6 +42,8 @@ local held = nil -- { chord, since, last }
 local lastRefresh = 0
 local customError = nil
 local itemsDirty = true
+local pendingOpen = nil -- context of an open whose tree is not built yet
+local finishOpen -- forward (defined in the lifecycle section)
 local renderQueued = false
 local WINDOW = 36
 
@@ -215,6 +217,42 @@ local function makeCtx(entry)
     -- Leave the current level (e.g. after deleting the item it edits).
     back = function()
       pop()
+      render()
+    end,
+    -- Rebuild the path below "Manage commands" from node ids (after an entry moved),
+    -- without visible intermediate steps.
+    relocate = function(ids)
+      local base = nil
+      for i = #stack, 1, -1 do
+        if stack[i].node.id == "manage-commands" then
+          base = i
+          break
+        end
+      end
+      if not base then
+        return
+      end
+      while #stack > base do
+        table.remove(stack)
+      end
+      ensureLoaded(stack[base].node, true)
+      for _, id in ipairs(ids) do
+        local found = nil
+        for _, c in ipairs(childrenOf(top().node)) do
+          if c.id == id then
+            found = c
+            break
+          end
+        end
+        if not found then
+          break
+        end
+        table.insert(stack, { node = found, sel = 1, query = "" })
+        ensureLoaded(found, true)
+      end
+      itemsDirty = true
+      searchGen += 1
+      confirmUid = nil
       render()
     end,
   }
@@ -484,53 +522,21 @@ local SINGLE_MONITOR = {
   end,
 }
 
-local function ensureCommandsFile(file)
-  local path = noctalia.expandPath(file)
-  if noctalia.fileExists(path) then
-    return
-  end
-  local example = noctalia.readFile((noctalia.pluginDir() or "") .. "/commands.example.json")
-  if example then
-    local dir = string.match(path, "^(.*)/[^/]*$")
-    if dir then
-      noctalia.mkdirAll(dir)
-    end
-    noctalia.writeFile(path, example)
-  end
-end
-
 local function buildRoot()
-  root = Catalog.build({})
-  root.children = root.children or {}
+  -- Built-in defaults (behaviour) + the commands file (structure, overrides, custom).
+  local defaultsRoot = Catalog.build({ singleMonitor = SINGLE_MONITOR })
+  local defaults, order = Tree.indexDefaults(defaultsRoot)
   local file = noctalia.getConfig("commands_file") or "~/.config/noctalia/command-palette.json"
-  ensureCommandsFile(file)
-  local _, err = Custom.attach(root, file, { builtins = { ["single-monitor"] = SINGLE_MONITOR } })
+  local data, err = Tree.load(file, order, (noctalia.pluginDir() or "") .. "/commands.example.json")
   customError = err
+  root = Catalog.cat("root", "Command Palette", "command", data and Tree.buildRuntime(data, defaults) or defaultsRoot.children)
+  -- Fixed, outside the file: the palette's own management must always be reachable.
   table.insert(root.children, Catalog.cat("palette", "Command Palette", "command", {
-    Manage.category({
-      file = file,
-      builtins = Custom.BUILTINS,
-      categories = function()
-        -- Static categories as "Show in" targets: { path = "network/vpn", label = "Network › VPN" }.
-        local out = {}
-        local function walk(node, path, label)
-          for _, c in ipairs(node.children or {}) do
-            if c.kind == "category" and not c.load and c.id ~= "palette" then
-              local p = path and (path .. "/" .. c.id) or c.id
-              local l = label and (label .. " › " .. c.title) or c.title
-              table.insert(out, { path = p, label = l })
-              walk(c, p, l)
-            end
-          end
-        end
-        walk(root, nil, nil)
-        return out
-      end,
-    }),
+    Manage.category({ file = file, defaults = defaults, order = order }),
     settingsCategory(),
-  }, { keywords = "custom commands palette" }))
+  }, { keywords = "custom commands palette manage settings" }))
   if customError then
-    table.insert(root.children, 1, Catalog.info("Custom commands: " .. customError, file, "alert-triangle"))
+    table.insert(root.children, 1, Catalog.info("Commands file: " .. customError, file .. " · showing the defaults", "alert-triangle"))
   end
   assignUids(root, nil)
 end
@@ -616,8 +622,13 @@ local function openChoice(entry)
             kind = "action",
             close = false,
             run = function()
+              local frame = top()
               setValue(owner, o.value)
-              pop()
+              -- A setter may have re-routed the navigation (ctx.relocate); only leave
+              -- the option list if it is still the current level.
+              if top() == frame then
+                pop()
+              end
             end,
           })
         end
@@ -817,7 +828,7 @@ local function rowFor(i, entry, selected)
   end
   return ui.row({
     key = "row-" .. entry.uid,
-    opacity = unavailable and 0.45 or 1,
+    opacity = (unavailable or n.dimmed) and 0.45 or 1,
     gap = 12,
     align = "center",
     paddingH = 12,
@@ -862,6 +873,9 @@ local function hint(key, text)
 end
 
 function render()
+  if pendingOpen ~= nil then
+    return
+  end
   renderQueued = false
   if not isOpen or not root then
     return
@@ -1046,6 +1060,9 @@ local function handleKey(chord)
 end
 
 function onKey(chord, pressed)
+  if pendingOpen ~= nil then
+    return
+  end
   if not pressed then
     if held and held.chord == chord then
       held = nil
@@ -1072,6 +1089,12 @@ function onFrameTick(_dt)
       held.last = now
       handleKey(held.chord)
     end
+  end
+  if pendingOpen ~= nil then
+    local ctx = pendingOpen
+    pendingOpen = nil
+    finishOpen(ctx)
+    return -- renderQueued is still set: search and draw on the next frames
   end
   if renderQueued then
     if itemsDirty then
@@ -1107,10 +1130,9 @@ local function openPath(path)
   end
 end
 
-function onOpen(context)
-  isOpen = true
-  closing = false
-  held = nil
+-- Building the tree (file load, migration, auto-add) gets a frame of its own;
+-- searching and drawing follow in the next frames (12 ms budget per callback).
+finishOpen = function(context)
   buildRoot()
   values = {}
   setAt = {}
@@ -1122,8 +1144,14 @@ function onOpen(context)
   end
   searchGen += 1
   lastRefresh = noctalia.nowMs()
+end
+
+function onOpen(context)
+  isOpen = true
+  closing = false
+  held = nil
+  pendingOpen = context or ""
   panel.setWantsSecondTicks(true)
-  -- buildRoot + preload already used this callback's budget; draw on the next frame.
   requestRender()
 end
 
@@ -1140,7 +1168,7 @@ end
 -- Automation / testing: noctalia msg plugin <id>:panel all key <chord>
 -- (any chord from capture_keys, e.g. Down, Return, Left).
 function onIpc(event, payload)
-  if event == "key" and isOpen and payload then
+  if event == "key" and isOpen and pendingOpen == nil and payload then
     handleKey(U.trim(payload))
   end
 end
@@ -1166,7 +1194,7 @@ noctalia.state.watch("single", function(s)
     return
   end
   for _, e in ipairs(items) do
-    if e.node.builtin == "single-monitor" then
+    if e.node.builtinKey == "display/single-monitor" then
       values[e.uid] = s.enabled == true
     end
   end

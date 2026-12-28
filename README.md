@@ -3,8 +3,9 @@
 A keyboard-driven, searchable palette for Noctalia settings and commands. Type to
 find a setting (for example `wifi`), press Enter to open its category one level
 deeper in the same panel, and change values in place: toggles, numbers, text
-fields and choices. The command tree covers most `noctalia msg` features and can
-be extended with your own commands through a JSON file. It also ships a
+fields and choices. The command tree covers most `noctalia msg` features, and every
+entry - built-in or your own - can be renamed, moved, disabled or replaced from inside the
+palette. It also ships a
 single-monitor mode that blacks out every monitor except the focused one.
 
 ![Command palette](screenshots/root.png)
@@ -69,9 +70,13 @@ header has back and close buttons.
 
 ### Screenshots
 
-| Network | Audio | Display |
-| --- | --- | --- |
-| ![Network](screenshots/network.png) | ![Audio](screenshots/audio.png) | ![Display](screenshots/display.png) |
+| Network | Audio |
+| --- | --- |
+| ![Network](screenshots/network.png) | ![Audio](screenshots/audio.png) |
+
+| Display | Manage commands |
+| --- | --- |
+| ![Display](screenshots/display.png) | ![Manage commands](screenshots/manage.png) |
 
 ### Built-in categories
 
@@ -82,43 +87,65 @@ desktop widgets, OSD), Wallpaper, Notifications (do not disturb), Power & Sessio
 confirmation for destructive actions, power profile), Screenshot, and Noctalia (settings
 sections, control center tabs, panels, plugins, log level, generic `config-set`).
 
-### Custom commands
+### Managing commands
 
-Add your own entries under **Command Palette › Manage custom commands**:
+Every entry - built-in or your own - can be changed under
+**Command Palette › Manage commands**. The list mirrors the palette: open a category,
+then **Sub commands**, then an entry (for example
+Manage commands › Display › Sub commands › Single monitor mode).
 
-- **Add command**: type a title and press Enter; open the new entry to configure it.
-- Opening an entry shows an editor with the fields for its type (title, type, the
-  category it appears in, icon, commands, config path, range, options, …).
-  Categories can be edited recursively, including their children.
-- **Move to** moves an entry to the top level or into another custom category (not into
-  itself or its own sub-categories). Entries moved into a category drop their "Show in"
-  placement, which only applies to top-level entries.
-- **Delete command** removes it (press Enter twice).
+- **Enabled**: disabled entries are hidden in the palette. A category without any
+  enabled entry is hidden too; Manage still shows everything.
+- **Category** (commands only): moves the entry to the top level or into any category,
+  built-in or custom. The open path follows the entry to its new place.
+- **Title, Subtitle, Icon, Search keywords**: for built-ins these override the defaults;
+  clear a field to go back to the default.
+- **Replace with custom command** (built-ins): keeps title, icon and place, and turns the
+  entry into a custom one whose behaviour you define.
+- **Add command** (at the top of every list) creates a custom entry there. Custom entries
+  have a type (action, toggle, number, text, choice or category) with matching fields.
+- **Delete** removes an entry (press Enter twice). Deleted built-ins can be brought back
+  with **Restore built-in commands** at the end of the top-level list.
 
-Changes are saved to the JSON file named by the `commands_file` setting (default
-`~/.config/noctalia/command-palette.json`) immediately; the command tree picks them up
-the next time the palette opens. The file is created from
-[`commands.example.json`](commands.example.json) the first time it is missing, and it can
-also be edited by hand:
+Changes are saved immediately; the palette shows them the next time it opens.
+
+### The commands file
+
+The whole command tree lives in the JSON file named by the `commands_file` setting (default
+`~/.config/noctalia/command-palette.json`). Built-in entries are references to behaviour in
+the plugin and store only what you changed; built-ins missing from the file are added at
+their default place automatically (so plugin updates bring new commands along), unless you
+deleted them. The file is created on first use, including the extras from
+[`commands.example.json`](commands.example.json), and can also be edited by hand:
 
 ```json
 {
+  "version": 2,
   "items": [
-    { "parent": "session", "title": "Reboot to Windows", "type": "action", "confirm": true,
-      "run": "pkexec efibootmgr --bootnext 0001 && systemctl reboot" },
-    { "parent": "appearance", "title": "Bar end margin", "type": "number",
-      "config": "bar.default.margin_ends", "min": 0, "max": 40, "step": 2, "unit": " px" },
-    { "title": "Docker service", "type": "toggle", "get": "systemctl is-active docker",
-      "on": "pkexec systemctl start docker", "off": "pkexec systemctl stop docker" }
-  ]
+    { "builtin": "display", "children": [
+      { "builtin": "display/single-monitor", "title": "One screen" },
+      { "builtin": "display/caffeine", "enabled": false },
+      { "id": "niri-overview", "title": "Toggle niri overview", "type": "action",
+        "run": ["niri", "msg", "action", "toggle-overview"] }
+    ] },
+    { "id": "dev", "title": "Dev", "type": "category", "children": [
+      { "id": "docker", "title": "Docker service", "type": "toggle",
+        "get": "systemctl is-active docker",
+        "on": "pkexec systemctl start docker", "off": "pkexec systemctl stop docker" }
+    ] }
+  ],
+  "removed": ["media/media-stop"]
 }
 ```
 
 | Field | Meaning |
 | --- | --- |
-| `type` | `action`, `toggle`, `number`, `text`, `choice` or `category` (with `children`) |
-| `parent` | Id path of a built-in category, e.g. `network`, `network/vpn`, `audio`, `display`, `appearance`, `wallpaper`, `notifications`, `session`, `screenshot`, `noctalia`, `noctalia/panels`. Omitted: top level |
-| `title`, `subtitle`, `glyph`, `keywords`, `id` | Display and search. `glyph` is a Tabler icon name |
+| `builtin` | Key of a built-in entry (its id path, e.g. `network/wifi`). Built-ins only store overrides |
+| `id` | Unique id of a custom entry (assigned automatically when missing) |
+| `enabled` | `false` hides the entry |
+| `children` | Entries of a category |
+| `title`, `subtitle`, `glyph`, `keywords` | Display and search; for built-ins they override the defaults. `glyph` is a Tabler icon name |
+| `type` | Custom entries: `action`, `toggle`, `number`, `text`, `choice` or `category` |
 | `run` | Action: a shell string or an argv array |
 | `ipc` | Action: arguments for `noctalia msg` |
 | `confirm`, `close` | Ask for a second Enter; `close: false` keeps the palette open |
@@ -129,16 +156,16 @@ also be edited by hand:
 | `min`, `max`, `step`, `unit` | Number |
 | `options`, `options_cmd` | Choice: a list (strings or `{ "value", "label" }`), or a command printing one option per line |
 | `password`, `placeholder` | Text |
-| `builtin` | Toggle wired to a feature of this plugin instead of commands. Currently `single-monitor` |
+| `parent` | Only for top-level entries in hand-written files: the built-in key or custom id of the category to move the entry into on the next load |
+| `removed` | Built-in keys you deleted; they are not added back |
+
+Files from earlier versions are migrated automatically on first load.
 
 ### Single-monitor mode
 
-The example commands file adds **Display › Single monitor mode** (search
-`toggle-single-monitor`) as a custom toggle with `"builtin": "single-monitor"`, so it can be
-moved, renamed or removed like any other custom command. The IPC events below work
-regardless. Every monitor
-except the focused one is covered by a black overlay, and the overlay follows monitor
-focus. The state survives restarts.
+**Display › Single monitor mode** (search `toggle-single-monitor`), or the IPC events below.
+Every monitor except the focused one is covered by a black overlay, and the overlay follows
+monitor focus. The state survives restarts.
 
 ## Settings
 
@@ -171,9 +198,9 @@ noctalia msg plugin emmmmllll/command-palette:service all single-monitor-off
   plus whatever your custom commands run. While the palette is open, visible values are
   re-read every 3 seconds. Nothing runs in the background except the service, which reads
   the niri event stream.
-- **Files:** reads the custom commands file and the wallpaper directory. Writes the custom
-  commands file when it is missing (copied from the example) and whenever you add, edit or
-  delete a command in the palette, `state.json` (single-monitor on/off) in the plugin data
+- **Files:** reads the commands file and the wallpaper directory. Writes the commands file
+  when it is created or migrated, when built-ins are auto-added, and whenever you change an
+  entry in the palette, `state.json` (single-monitor on/off) in the plugin data
   directory, and the plugin settings through `noctalia msg config-set`.
 - **Network:** none.
 - **Closing:** Escape, an outside click, Super+P (or whatever runs `toggle`) and running an
