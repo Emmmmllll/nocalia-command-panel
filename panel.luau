@@ -22,6 +22,7 @@ local Custom = require("./lib/custom.luau")
 
 local ROW_H = 50
 local MAX_ROWS = 9
+local LIST_SLACK = 12 -- the scroll's own insets; without it a full list shows a scrollbar
 local REPEAT_DELAY = 320
 local REPEAT_RATE = 45
 local REFRESH_MS = 3000
@@ -142,6 +143,12 @@ end
 
 -- ── values ──────────────────────────────────────────────────────────────────
 
+-- A getter reports "not available here" (e.g. brightness without a backlight) by
+-- returning false. Toggles are excluded: for them false simply means "off".
+local function isUnavailable(uid, node)
+  return values[uid] == false and node.kind ~= "toggle"
+end
+
 local function fetchValue(entry, force)
   local n, uid = entry.node, entry.uid
   if not n.get or pendingGet[uid] then
@@ -158,7 +165,11 @@ local function fetchValue(entry, force)
       return -- a local change happened meanwhile; keep the optimistic value
     end
     if values[uid] ~= v then
+      local wasUnavailable = isUnavailable(uid, n)
       values[uid] = v
+      if isUnavailable(uid, n) ~= wasUnavailable then
+        itemsDirty = true -- re-sort: unavailable entries go last
+      end
       requestRender()
     end
   end)
@@ -321,6 +332,15 @@ local function computeItems()
       return (a.node.title or "") < (b.node.title or "")
     end)
   end
+  -- Stable partition: entries that are not available on this system go last.
+  local available, unavailable = {}, {}
+  for _, e in ipairs(out) do
+    table.insert(isUnavailable(e.uid, e.node) and unavailable or available, e)
+  end
+  for _, e in ipairs(unavailable) do
+    table.insert(available, e)
+  end
+  out = available
   local limit = noctalia.getConfig("max_results") or 80
   hiddenCount = math.max(0, #out - limit)
   while #out > limit do
@@ -517,7 +537,7 @@ local function openChoice(entry)
 end
 
 local function activate(entry)
-  if not entry then
+  if not entry or isUnavailable(entry.uid, entry.node) then
     return
   end
   local n = entry.node
@@ -558,6 +578,9 @@ local function adjust(entry, dir)
     if dir < 0 and pop() then
       render()
     end
+    return
+  end
+  if isUnavailable(entry.uid, entry.node) then
     return
   end
   local n = entry.node
@@ -737,7 +760,8 @@ end
 
 local function rowFor(i, entry, selected)
   local n = entry.node
-  local subtitle = n.subtitle
+  local unavailable = isUnavailable(entry.uid, n)
+  local subtitle = unavailable and "Not available on this system" or n.subtitle
   if entry.path and entry.path ~= "" then
     subtitle = entry.path .. (subtitle and ("  ·  " .. subtitle) or "")
   end
@@ -750,6 +774,7 @@ local function rowFor(i, entry, selected)
   end
   return ui.row({
     key = "row-" .. entry.uid,
+    opacity = unavailable and 0.45 or 1,
     gap = 12,
     align = "center",
     paddingH = 12,
@@ -887,7 +912,7 @@ function render()
     }),
     -- A scroll sizes itself to its content in a content-height panel; the fixed-height
     -- column around it is what caps the list at MAX_ROWS.
-    ui.column({ height = visibleRows * ROW_H }, {
+    ui.column({ height = visibleRows * ROW_H + LIST_SLACK }, {
       ui.scroll({ flexGrow = 1, gap = 4, revealKey = sel and ("row-" .. sel.uid) or nil }, rows),
     }),
     ui.separator({}),
