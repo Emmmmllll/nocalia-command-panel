@@ -845,17 +845,74 @@ local function stepButton(entry, dir, enabled)
   })
 end
 
-local function rightSide(entry, selected)
+-- Width of the number editor: enough for the longest value in range (incl. the
+-- decimals the step needs), at most the former fixed width.
+local function numberFieldWidth(n)
+  local decimals = 0
+  local step = tostring(n.step or 1)
+  local frac = string.match(step, "%.(%d+)$")
+  if frac then
+    decimals = #frac
+  end
+  local function len(x)
+    return #string.format("%." .. decimals .. "f", x)
+  end
+  local chars = math.max(len(n.min or 0), len(n.max or 100))
+  return math.min(90, math.max(48, chars * 9 + 38))
+end
+
+-- Slider plus value. Viewing: "slider  value". Editing: "slider  < [field] >"; the
+-- slider keeps showing where the value sits in the range.
+local function numberControl(entry, selected)
   local n, uid = entry.node, entry.uid
-  local muted = "on_surface_variant"
-  if editing and editing.uid == uid and n.kind == "number" then
-    return ui.row({ gap = 2, align = "center" }, {
-      stepButton(entry, -1, true),
+  local v = values[uid]
+  local known = type(v) == "number"
+  local e = (editing and editing.uid == uid) and editing or nil
+  local slider = ui.slider({
+    key = "sl-" .. uid,
+    min = n.min or 0,
+    max = n.max or 100,
+    step = n.step or 1,
+    value = known and v or (n.min or 0),
+    enabled = known,
+    width = e and 110 or 150,
+    controlSize = "sm",
+    onChange = function(s)
+      local nv = tonumber(s)
+      if nv and nv ~= values[uid] then
+        values[uid] = nv
+        setAt[uid] = noctalia.nowMs()
+        if editing and editing.uid == uid then
+          -- Re-seed the (uncontrolled) field with the dragged value.
+          searchGen += 1
+          editing.text = tostring(nv)
+          editing.gen = searchGen
+        end
+        render()
+      end
+    end,
+    onDragEnd = function()
+      local nv = values[uid]
+      if nv ~= nil then
+        setValue(entry, nv)
+      end
+    end,
+  })
+  if not e then
+    return ui.row({ gap = 10, align = "center" }, {
+      slider,
+      ui.label({ text = valueText(entry), width = 52, textAlign = "end", fontWeight = "semibold", color = selected and "primary" or "on_surface" }),
+    })
+  end
+  return ui.row({ gap = 6, align = "center" }, {
+    slider,
+    ui.row({ gap = 0, align = "center" }, {
+      stepButton(entry, -1, known),
       ui.input({
-        key = "edit-" .. editing.gen,
-        value = editing.text,
+        key = "edit-" .. e.gen,
+        value = e.text,
         focus = true,
-        width = 90,
+        width = numberFieldWidth(n),
         controlSize = "sm",
         onChange = function(t)
           if editing then
@@ -863,18 +920,23 @@ local function rightSide(entry, selected)
           end
         end,
       }),
-      stepButton(entry, 1, true),
-    })
-  end
-  if editing and editing.uid == uid then
+      stepButton(entry, 1, known),
+    }),
+  })
+end
+
+local function rightSide(entry, selected)
+  local n, uid = entry.node, entry.uid
+  local muted = "on_surface_variant"
+  if editing and editing.uid == uid and n.kind ~= "number" then
     return ui.input({
       key = "edit-" .. editing.gen,
       value = editing.text,
       placeholder = n.placeholder or "",
       password = n.password == true,
       focus = true,
-      -- Text gets most of the row (commands are long); numbers stay compact.
-      width = n.kind == "number" and 140 or 400,
+      -- Text gets most of the row (commands are long).
+      width = 400,
       controlSize = "sm",
       onChange = function(t)
         if editing then
@@ -896,39 +958,7 @@ local function rightSide(entry, selected)
       end,
     })
   elseif n.kind == "number" then
-    local v = values[uid]
-    local known = type(v) == "number"
-    return ui.row({ gap = 6, align = "center" }, {
-      ui.slider({
-        key = "sl-" .. uid,
-        min = n.min or 0,
-        max = n.max or 100,
-        step = n.step or 1,
-        value = known and v or (n.min or 0),
-        enabled = known,
-        width = 120,
-        controlSize = "sm",
-        onChange = function(s)
-          local nv = tonumber(s)
-          if nv and nv ~= values[uid] then
-            values[uid] = nv
-            setAt[uid] = noctalia.nowMs()
-            render()
-          end
-        end,
-        onDragEnd = function()
-          local nv = values[uid]
-          if nv ~= nil then
-            setValue(entry, nv)
-          end
-        end,
-      }),
-      ui.row({ gap = 0, align = "center" }, {
-        stepButton(entry, -1, known),
-        ui.label({ text = valueText(entry), width = 48, textAlign = "center", fontWeight = "semibold", color = selected and "primary" or "on_surface" }),
-        stepButton(entry, 1, known),
-      }),
-    })
+    return numberControl(entry, selected)
   elseif n.kind == "choice" then
     return ui.row({ gap = 6, align = "center" }, {
       ui.glyph({ name = "chevron-left", size = 14, color = muted }),
@@ -962,7 +992,7 @@ local function rowFor(i, entry, selected)
   if entry.path and entry.path ~= "" then
     subtitle = entry.path .. (subtitle and ("  ·  " .. subtitle) or "")
   end
-  local textWidth = (editing and editing.uid == entry.uid and n.kind ~= "number") and 110 or (n.kind == "number" and 290 or 330)
+  local textWidth = (editing and editing.uid == entry.uid and n.kind ~= "number") and 110 or 330
   local titleColor = (n.destructive and "error") or (n.kind == "info" and "on_surface_variant") or "on_surface"
   local textCol = {
     ui.label({ text = n.title or "?", fontSize = 14, fontWeight = selected and "semibold" or "medium", color = titleColor, maxLines = 1, maxWidth = textWidth }),
@@ -982,6 +1012,17 @@ local function rowFor(i, entry, selected)
     border = selected and "primary/0.45" or "#00000000",
     borderWidth = 1,
     onClick = function()
+      -- A click anywhere outside the field ends editing (unsaved text is dropped,
+      -- like Up/Down). On the edited row itself that is all it does.
+      if editing then
+        local same = editing.uid == entry.uid
+        cancelEdit()
+        if same then
+          top().sel = i
+          render()
+          return
+        end
+      end
       top().sel = i
       activate(entry)
     end,
