@@ -34,6 +34,7 @@ local optionCache = {} -- uid -> { {value,label} }
 local items = {} -- visible entries { node, uid, chain = {ancestor nodes}, path }
 local hiddenCount = 0
 local editing = nil -- { uid, entry, text, gen }
+local cfg -- plugin setting incl. unsaved palette changes (defined below)
 local confirmUid = nil
 local searchGen = 0
 local isOpen = false
@@ -424,7 +425,7 @@ local function computeItems()
     table.insert(available, e)
   end
   out = available
-  local limit = noctalia.getConfig("max_results") or 80
+  local limit = cfg("max_results") or 80
   hiddenCount = math.max(0, #out - limit)
   while #out > limit do
     table.remove(out)
@@ -491,8 +492,44 @@ local function settingPath(key)
   return 'plugin_settings."' .. U.PLUGIN .. '".' .. key
 end
 
-local function writeSetting(key, literal)
-  U.msg({ "config-set", settingPath(key), literal }, function(out, code)
+-- Changing plugin settings makes Noctalia reload the whole plugin, which would kill
+-- the open panel. Changes made in the palette are therefore kept here and written
+-- when the panel closes; cfg() returns the pending value meanwhile.
+local pendingSettings = {} -- key -> { literal = toml, value = lua value }
+local pendingOrder = {}
+
+cfg = function(key)
+  local p = pendingSettings[key]
+  if p then
+    return p.value
+  end
+  return noctalia.getConfig(key)
+end
+
+local function writeSetting(key, literal, value)
+  if not pendingSettings[key] then
+    table.insert(pendingOrder, key)
+  end
+  pendingSettings[key] = { literal = literal, value = value }
+end
+
+local function flushSettings()
+  if #pendingOrder == 0 then
+    return
+  end
+  -- One shell command: the first config-set already triggers the plugin reload,
+  -- and the remaining writes must not depend on this runtime surviving it.
+  local parts = {}
+  for _, key in ipairs(pendingOrder) do
+    table.insert(parts, U.shq(U.NOCTALIA) .. " msg config-set " .. U.shq(settingPath(key)) .. " " .. U.shq(pendingSettings[key].literal))
+  end
+  local preview = noctalia.state.get("opacity-preview")
+  if type(preview) == "table" then
+    -- Keep previewing until the reloaded layers read the written value.
+    noctalia.state.set("opacity-preview", { value = preview.value, untilMs = noctalia.nowMs() + 5000 })
+  end
+  pendingSettings, pendingOrder = {}, {}
+  U.run(table.concat(parts, " && "), function(out, code)
     if code ~= 0 or string.find(out, "^error") then
       noctalia.notifyError("Palette settings", U.trim(out))
     end
@@ -509,29 +546,31 @@ local function settingsCategory()
       placeholder = "~/.config/noctalia/command-palette.json",
       subtitle = "Created from the example the first time it is missing",
       get = function(cb)
-        cb(noctalia.getConfig("commands_file") or "")
+        cb(cfg("commands_file") or "")
       end,
       set = function(v)
         v = U.trim(v)
         if v ~= "" then
-          writeSetting("commands_file", U.tomlString(v))
+          writeSetting("commands_file", U.tomlString(v), v)
         end
       end,
     },
     Catalog.tog("close-after-action", "Close after running an action", "door-exit", function(cb)
-      cb(noctalia.getConfig("close_after_action") ~= false)
+      cb(cfg("close_after_action") ~= false)
     end, function(v)
-      writeSetting("close_after_action", v and "true" or "false")
+      writeSetting("close_after_action", v and "true" or "false", v == true)
     end, { subtitle = "Toggles, numbers and choices always keep the palette open" }),
     Catalog.num("max-results", "Maximum results", "list-numbers", function(cb)
-      cb(noctalia.getConfig("max_results") or 80)
+      cb(cfg("max_results") or 80)
     end, function(v)
-      writeSetting("max_results", tostring(math.floor(v)))
+      writeSetting("max_results", tostring(math.floor(v)), math.floor(v))
     end, { min = 10, max = 400, step = 10, unit = "" }),
     Catalog.num("blackout-opacity", "Single monitor: blackout opacity", "contrast", function(cb)
-      cb(math.floor((noctalia.getConfig("blackout_opacity") or 1.0) * 100 + 0.5))
+      cb(math.floor((cfg("blackout_opacity") or 1.0) * 100 + 0.5))
     end, function(v)
-      writeSetting("blackout_opacity", string.format("%.2f", v / 100))
+      writeSetting("blackout_opacity", string.format("%.2f", v / 100), v / 100)
+      -- Live preview on the blackout layers until the setting is written.
+      noctalia.state.set("opacity-preview", { value = v / 100, untilMs = noctalia.nowMs() + 24 * 3600 * 1000 })
     end, { min = 30, max = 100, step = 5, unit = "%", subtitle = "Below 100 % the inactive monitors are only dimmed" }),
     Catalog.act("open-noctalia-settings", "Open in Noctalia settings", "external-link", function()
       noctalia.openSettings()
@@ -563,7 +602,7 @@ local function buildRoot()
     defaultsCache = { root = defaultsRoot, byKey = byKey, order = order }
   end
   local defaults, order = defaultsCache.byKey, defaultsCache.order
-  local file = noctalia.getConfig("commands_file") or "~/.config/noctalia/command-palette.json"
+  local file = cfg("commands_file") or "~/.config/noctalia/command-palette.json"
   local data, err = Tree.load(file, order, (noctalia.pluginDir() or "") .. "/commands.example.json")
   if root and data and builtFrom and builtFrom.data == data and builtFrom.file == file then
     return
@@ -700,7 +739,7 @@ local function activate(entry)
       return
     end
     confirmUid = nil
-    local closeAfter = n.close ~= false and noctalia.getConfig("close_after_action") ~= false
+    local closeAfter = n.close ~= false and cfg("close_after_action") ~= false
     local ctx = makeCtx(entry)
     if closeAfter then
       closePalette()
@@ -771,9 +810,62 @@ local function valueText(entry)
   return ""
 end
 
+-- One step of a number entry (arrow keys in the editor, or the < > buttons).
+local function stepNumber(entry, dir)
+  local n, uid = entry.node, entry.uid
+  local e = (editing and editing.uid == uid) and editing or nil
+  local cur = (e and tonumber(e.text)) or values[uid]
+  if type(cur) ~= "number" then
+    return
+  end
+  local step = n.step or 1
+  local nv = math.max(n.min or -math.huge, math.min(n.max or math.huge, cur + dir * step))
+  nv = math.floor(nv / step + 0.5) * step
+  if nv ~= values[uid] then
+    setValue(entry, nv)
+  end
+  if e then
+    -- ui.input is uncontrolled: a fresh key re-seeds it with the new value.
+    searchGen += 1
+    e.text = tostring(nv)
+    e.gen = searchGen
+  end
+  render()
+end
+
+local function stepButton(entry, dir, enabled)
+  return ui.button({
+    glyph = dir < 0 and "chevron-left" or "chevron-right",
+    variant = "ghost",
+    controlSize = "sm",
+    enabled = enabled,
+    onClick = function()
+      stepNumber(entry, dir)
+    end,
+  })
+end
+
 local function rightSide(entry, selected)
   local n, uid = entry.node, entry.uid
   local muted = "on_surface_variant"
+  if editing and editing.uid == uid and n.kind == "number" then
+    return ui.row({ gap = 2, align = "center" }, {
+      stepButton(entry, -1, true),
+      ui.input({
+        key = "edit-" .. editing.gen,
+        value = editing.text,
+        focus = true,
+        width = 90,
+        controlSize = "sm",
+        onChange = function(t)
+          if editing then
+            editing.text = t
+          end
+        end,
+      }),
+      stepButton(entry, 1, true),
+    })
+  end
   if editing and editing.uid == uid then
     return ui.input({
       key = "edit-" .. editing.gen,
@@ -805,15 +897,16 @@ local function rightSide(entry, selected)
     })
   elseif n.kind == "number" then
     local v = values[uid]
-    return ui.row({ gap = 10, align = "center" }, {
+    local known = type(v) == "number"
+    return ui.row({ gap = 6, align = "center" }, {
       ui.slider({
         key = "sl-" .. uid,
         min = n.min or 0,
         max = n.max or 100,
         step = n.step or 1,
-        value = type(v) == "number" and v or (n.min or 0),
-        enabled = type(v) == "number",
-        width = 150,
+        value = known and v or (n.min or 0),
+        enabled = known,
+        width = 120,
         controlSize = "sm",
         onChange = function(s)
           local nv = tonumber(s)
@@ -830,7 +923,11 @@ local function rightSide(entry, selected)
           end
         end,
       }),
-      ui.label({ text = valueText(entry), width = 52, textAlign = "end", fontWeight = "semibold", color = selected and "primary" or "on_surface" }),
+      ui.row({ gap = 0, align = "center" }, {
+        stepButton(entry, -1, known),
+        ui.label({ text = valueText(entry), width = 48, textAlign = "center", fontWeight = "semibold", color = selected and "primary" or "on_surface" }),
+        stepButton(entry, 1, known),
+      }),
     })
   elseif n.kind == "choice" then
     return ui.row({ gap = 6, align = "center" }, {
@@ -865,7 +962,7 @@ local function rowFor(i, entry, selected)
   if entry.path and entry.path ~= "" then
     subtitle = entry.path .. (subtitle and ("  ·  " .. subtitle) or "")
   end
-  local textWidth = (editing and editing.uid == entry.uid and n.kind ~= "number") and 110 or 330
+  local textWidth = (editing and editing.uid == entry.uid and n.kind ~= "number") and 110 or (n.kind == "number" and 290 or 330)
   local titleColor = (n.destructive and "error") or (n.kind == "info" and "on_surface_variant") or "on_surface"
   local textCol = {
     ui.label({ text = n.title or "?", fontSize = 14, fontWeight = selected and "semibold" or "medium", color = titleColor, maxLines = 1, maxWidth = textWidth }),
@@ -1036,23 +1133,7 @@ local REPEATABLE = { Up = true, Down = true, Left = true, Right = true, ["ctrl+n
 
 -- Left/Right inside a number field: step the value live and show it in the field.
 local function stepEdit(dir)
-  local e = editing
-  local n = e.entry.node
-  local cur = tonumber(e.text) or values[e.uid]
-  if type(cur) ~= "number" then
-    return
-  end
-  local step = n.step or 1
-  local nv = math.max(n.min or -math.huge, math.min(n.max or math.huge, cur + dir * step))
-  nv = math.floor(nv / step + 0.5) * step
-  if nv ~= values[e.uid] then
-    setValue(e.entry, nv)
-  end
-  -- ui.input is uncontrolled: a fresh key re-seeds it with the new value.
-  searchGen += 1
-  e.text = tostring(nv)
-  e.gen = searchGen
-  render()
+  stepNumber(editing.entry, dir)
 end
 
 local function handleKey(chord)
@@ -1211,6 +1292,7 @@ function onClose()
   renderQueued = false
   panel.setNeedsFrameTick(false)
   closing = false
+  flushSettings()
   -- Every close (Escape, Super+P, outside click, running an action) starts over.
   resetToRoot()
 end

@@ -24,6 +24,10 @@ local function computeTarget()
   local s = noctalia.state.get("single")
   local out = outputName()
   if type(s) == "table" and s.enabled and s.active and out and out ~= s.active then
+    local p = noctalia.state.get("opacity-preview")
+    if type(p) == "table" and type(p.value) == "number" and (p.untilMs or 0) > noctalia.nowMs() then
+      return p.value -- unsaved change from the palette
+    end
     return noctalia.getConfig("blackout_opacity") or 1.0
   end
   return 0
@@ -56,6 +60,7 @@ function onConfigChanged()
 end
 
 noctalia.state.watch("single", schedule)
+noctalia.state.watch("opacity-preview", schedule)
 
 -- Appear instantly on first show (no fade from a transparent full-screen surface).
 target = computeTarget()
