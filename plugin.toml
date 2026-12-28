@@ -1,0 +1,92 @@
+# Command palette for Noctalia: a keyboard-driven, searchable tree of settings and
+# commands (Super+P). Categories open "one tab deeper" inside the same panel.
+#
+#   panel.luau    - the palette UI (search, navigation, inline editors)
+#   service.luau  - Super+P toggle, Escape-goes-back reopen, single-monitor mode
+#   blackout.luau - per-output black overlay used by single-monitor mode
+#   lib/          - catalog (built-in commands) + custom JSON commands loader
+#
+# Toggle:  noctalia msg plugin emmmmllll/command-palette:service all toggle
+# Single:  noctalia msg plugin emmmmllll/command-palette:service all single-monitor-toggle
+
+id = "emmmmllll/command-palette"
+name = "Command Palette"
+version = "1.0.0"
+plugin_api = 56
+author = "Emmmmllll"
+license = "MIT"
+icon = "command"
+description = "Keyboard-driven, searchable palette for Noctalia settings and custom commands, plus a single-monitor mode."
+tags = ["panel", "service", "utility", "system", "niri"]
+dependencies = ["nmcli", "bluetoothctl", "wpctl", "pactl", "powerprofilesctl", "brightnessctl", "niri"]
+
+[[setting]]
+key = "commands_file"
+type = "file"
+label_key = "settings.commands_file.label"
+description_key = "settings.commands_file.description"
+default = "~/.config/noctalia/command-palette.json"
+extensions = [".json"]
+
+[[setting]]
+key = "close_after_action"
+type = "bool"
+label_key = "settings.close_after_action.label"
+description_key = "settings.close_after_action.description"
+default = true
+
+[[setting]]
+key = "max_results"
+type = "int"
+label_key = "settings.max_results.label"
+default = 80
+min = 10
+max = 400
+
+[[setting]]
+key = "blackout_opacity"
+type = "double"
+label_key = "settings.blackout_opacity.label"
+description_key = "settings.blackout_opacity.description"
+default = 1.0
+min = 0.3
+max = 1.0
+step = 0.05
+
+[[service]]
+id = "service"
+entry = "service.luau"
+
+[[panel]]
+id = "panel"
+entry = "panel.luau"
+width = 640
+height = "content"
+max_height = 620
+placement = "floating"
+position = "center"
+open_near_click = false
+keyboard_focus = "exclusive"
+# Escape always closes plugin panels (host rule). The palette turns an Escape on a
+# sub-level into "back" by reopening itself one level up, so an outside click must
+# not close it as well - otherwise the two could not be told apart.
+dismiss_on_outside_click = false
+capture_keys = [
+  "Up", "Down", "Left", "Right",
+  "Return", "KP_Enter",
+  "Tab", "shift+ISO_Left_Tab",
+  "Page_Up", "Page_Down",
+  "alt+Left", "alt+Up",
+  "ctrl+n", "ctrl+p", "ctrl+j", "ctrl+k",
+  "ctrl+r",
+]
+
+[[layer]]
+id = "blackout"
+entry = "blackout.luau"
+layer = "overlay"
+anchors = ["top", "bottom", "left", "right"]
+exclusive_zone = -1
+keyboard = "none"
+click_through = true
+output = "all"

@@ -1,0 +1,1073 @@
+--!nonstrict
+-- Command palette panel.
+--
+-- Keys (captured in plugin.toml):
+--   Up/Down, Tab/Shift+Tab, Ctrl+N/P, Ctrl+J/K  select
+--   Page_Up/Page_Down                           jump
+--   Enter                                       open category / run / toggle / edit / confirm edit
+--   Left/Right                                  change value (toggle, number, choice);
+--                                               Right opens a category, Left goes back
+--   Alt+Left / Alt+Up                           back
+--   Ctrl+R                                      reload the current list
+--   Escape                                      back one level; closes at the top level
+--
+-- Escape is owned by the host and always closes the panel, so a "back" Escape is
+-- implemented by closing, popping the navigation stack and asking the service to
+-- reopen the panel (state "reopen"). Intentional closes (Super+P, running an action,
+-- the close button) set `closing` / state "closeIntent" first.
+
+local U = require("./lib/util.luau")
+local Catalog = require("./lib/catalog.luau")
+local Custom = require("./lib/custom.luau")
+
+local ROW_H = 50
+local MAX_ROWS = 9
+local REPEAT_DELAY = 320
+local REPEAT_RATE = 45
+local REFRESH_MS = 3000
+
+local root = nil
+local stack = {} -- { node, sel, query }
+local values = {} -- uid -> value
+local setAt = {} -- uid -> ms of last local change (ignore stale reads)
+local pendingGet = {}
+local loaded = {} -- uid -> dynamic children
+local loading = {}
+local optionCache = {} -- uid -> { {value,label} }
+local items = {} -- visible entries { node, uid, chain = {ancestor nodes}, path }
+local hiddenCount = 0
+local editing = nil -- { uid, entry, text, gen }
+local confirmUid = nil
+local searchGen = 0
+local isOpen = false
+local closing = false
+local held = nil -- { chord, since, last }
+local lastRefresh = 0
+local customError = nil
+local itemsDirty = true
+local renderQueued = false
+local WINDOW = 36
+
+-- ── tree helpers ────────────────────────────────────────────────────────────
+
+local function assignUids(node, parentUid)
+  node._uid = parentUid and (parentUid .. "/" .. node.id) or node.id
+  for _, c in ipairs(node.children or {}) do
+    assignUids(c, node._uid)
+  end
+end
+
+local function childrenOf(node)
+  local out = {}
+  for _, c in ipairs(node.children or {}) do
+    table.insert(out, c)
+  end
+  if node.actions then
+    if not node._actions then
+      node._actions = node.actions()
+      for _, a in ipairs(node._actions) do
+        assignUids(a, node._uid)
+      end
+    end
+    for _, a in ipairs(node._actions) do
+      table.insert(out, a)
+    end
+  end
+  local dyn = loaded[node._uid]
+  if dyn then
+    for _, c in ipairs(dyn) do
+      table.insert(out, c)
+    end
+  elseif node.load then
+    table.insert(out, {
+      id = "loading",
+      _uid = node._uid .. "/__loading",
+      title = "Loading …",
+      glyph = "loader-2",
+      kind = "info",
+    })
+  end
+  return out
+end
+
+local render -- forward
+
+-- Async results arrive in bursts; coalesce them into one render per frame
+-- (every callback has a 12 ms CPU budget).
+local function requestRender()
+  if isOpen and not renderQueued then
+    renderQueued = true
+    panel.setNeedsFrameTick(true)
+  end
+end
+
+local function ensureLoaded(node, force)
+  if not node.load or loading[node._uid] then
+    return
+  end
+  if loaded[node._uid] and not force then
+    return
+  end
+  loading[node._uid] = true
+  local uid = node._uid
+  local ok, err = pcall(node.load, function(list)
+    loading[uid] = false
+    for _, c in ipairs(list or {}) do
+      assignUids(c, uid)
+    end
+    loaded[uid] = list or {}
+    itemsDirty = true
+    requestRender()
+  end)
+  if not ok then
+    loading[uid] = false
+    loaded[uid] = { { id = "error", _uid = uid .. "/__error", title = "Failed to load", subtitle = tostring(err), glyph = "alert-triangle", kind = "info" } }
+  end
+end
+
+local function preload(node)
+  for _, c in ipairs(node.children or {}) do
+    if c.kind == "category" then
+      if c.preload then
+        ensureLoaded(c, true)
+      end
+      preload(c)
+    end
+  end
+end
+
+local function top()
+  return stack[#stack]
+end
+
+-- ── values ──────────────────────────────────────────────────────────────────
+
+local function fetchValue(entry, force)
+  local n, uid = entry.node, entry.uid
+  if not n.get or pendingGet[uid] then
+    return
+  end
+  if values[uid] ~= nil and not force then
+    return
+  end
+  pendingGet[uid] = true
+  local requestedAt = noctalia.nowMs()
+  local ok = pcall(n.get, function(v)
+    pendingGet[uid] = nil
+    if setAt[uid] and setAt[uid] > requestedAt - 1500 then
+      return -- a local change happened meanwhile; keep the optimistic value
+    end
+    if values[uid] ~= v then
+      values[uid] = v
+      requestRender()
+    end
+  end)
+  if not ok then
+    pendingGet[uid] = nil
+  end
+end
+
+local function loadOptions(entry, cb)
+  local n, uid = entry.node, entry.uid
+  if type(n.options) == "table" then
+    optionCache[uid] = n.options
+    if cb then
+      cb(n.options)
+    end
+    return
+  end
+  if type(n.options) == "function" then
+    n.options(function(list)
+      optionCache[uid] = list or {}
+      if cb then
+        cb(optionCache[uid])
+      end
+      requestRender()
+    end)
+  end
+end
+
+local function makeCtx(entry)
+  return {
+    reload = function()
+      local f = top()
+      if f then
+        ensureLoaded(f.node, true)
+      end
+    end,
+    refresh = function()
+      if entry then
+        fetchValue(entry, true)
+      end
+    end,
+    close = function()
+      closing = true
+      panel.close()
+    end,
+  }
+end
+
+local function setValue(entry, v)
+  values[entry.uid] = v
+  setAt[entry.uid] = noctalia.nowMs()
+  local ok, err = pcall(entry.node.set, v, makeCtx(entry))
+  if not ok then
+    noctalia.notifyError(entry.node.title, tostring(err))
+  end
+  render()
+end
+
+-- ── search ──────────────────────────────────────────────────────────────────
+
+local function norm(s)
+  return (string.gsub(string.lower(s or ""), "[^%w]", ""))
+end
+
+local function wordScore(w, n, path)
+  local title = string.lower(n.title or "")
+  local nt, nw = norm(title), norm(w)
+  if nw == "" then
+    return 0
+  end
+  if string.sub(nt, 1, #nw) == nw then
+    return 1000
+  end
+  for word in string.gmatch(title, "[%w]+") do
+    if string.sub(word, 1, #nw) == nw then
+      return 800
+    end
+  end
+  if string.find(nt, nw, 1, true) then
+    return 600
+  end
+  local kw = string.lower((n.keywords or "") .. " " .. (n.id or "") .. " " .. (n.subtitle or ""))
+  for word in string.gmatch(kw, "[%w%-]+") do
+    if string.sub(norm(word), 1, #nw) == nw then
+      return 450
+    end
+  end
+  if string.find(norm(kw), nw, 1, true) then
+    return 350
+  end
+  if string.find(norm(path), nw, 1, true) then
+    return 60
+  end
+  local f = noctalia.fuzzyScore(w, n.title or "")
+  if f then
+    return 20
+  end
+  return nil
+end
+
+local function scoreNode(q, n, path, depth)
+  local total = 0
+  local matchedOwn = false
+  for w in string.gmatch(q, "%S+") do
+    local s = wordScore(w, n, path)
+    if not s then
+      return nil
+    end
+    if s > 60 then
+      matchedOwn = true
+    end
+    total += s
+  end
+  if not matchedOwn then
+    return nil -- only matched through the path: would flood results with children
+  end
+  if n.kind == "category" then
+    total += 15
+  end
+  return total - depth * 8
+end
+
+local function collect(node, chain, pathTitles, depth, q, out)
+  for _, c in ipairs(childrenOf(node)) do
+    if c.kind ~= "info" or depth == 0 then
+      local path = table.concat(pathTitles, " › ")
+      local s = scoreNode(q, c, path, depth)
+      if s then
+        table.insert(out, { node = c, uid = c._uid, chain = chain, path = path, score = s })
+      end
+    end
+    if c.kind == "category" and c.deepSearch ~= false then
+      local nextChain = table.clone(chain)
+      table.insert(nextChain, c)
+      local nextPath = table.clone(pathTitles)
+      table.insert(nextPath, c.title)
+      collect(c, nextChain, nextPath, depth + 1, q, out)
+    end
+  end
+end
+
+local function computeItems()
+  local f = top()
+  if not itemsDirty then
+    return
+  end
+  itemsDirty = false
+  local q = U.trim(f.query or "")
+  local out = {}
+  if q == "" then
+    for _, c in ipairs(childrenOf(f.node)) do
+      table.insert(out, { node = c, uid = c._uid, chain = {}, path = nil })
+    end
+  else
+    collect(f.node, {}, {}, 0, string.lower(q), out)
+    table.sort(out, function(a, b)
+      if a.score ~= b.score then
+        return a.score > b.score
+      end
+      return (a.node.title or "") < (b.node.title or "")
+    end)
+  end
+  local limit = noctalia.getConfig("max_results") or 80
+  hiddenCount = math.max(0, #out - limit)
+  while #out > limit do
+    table.remove(out)
+  end
+  items = out
+end
+
+local function clampSel()
+  local f = top()
+  if f.sel > #items then
+    f.sel = math.max(1, #items)
+  end
+  if f.sel < 1 then
+    f.sel = 1
+  end
+end
+
+-- ── navigation ──────────────────────────────────────────────────────────────
+
+local function pushNode(node)
+  itemsDirty = true
+  table.insert(stack, { node = node, sel = 1, query = "" })
+  ensureLoaded(node, true)
+end
+
+local function pushEntry(entry)
+  for _, anc in ipairs(entry.chain or {}) do
+    pushNode(anc)
+  end
+  pushNode(entry.node)
+  searchGen += 1
+  confirmUid = nil
+end
+
+local function pop()
+  if #stack > 1 then
+    table.remove(stack)
+    itemsDirty = true
+    searchGen += 1
+    confirmUid = nil
+    return true
+  end
+  return false
+end
+
+local function closePalette()
+  closing = true
+  panel.close()
+end
+
+local function resetToRoot()
+  stack = { { node = root, sel = 1, query = "" } }
+  itemsDirty = true
+  editing = nil
+  confirmUid = nil
+  searchGen += 1
+end
+
+local function buildRoot()
+  root = Catalog.build({
+    singleMonitor = {
+      get = function(cb)
+        local s = noctalia.state.get("single")
+        cb(type(s) == "table" and s.enabled == true)
+      end,
+      set = function(v)
+        noctalia.state.set("cmd", { action = v and "single-on" or "single-off", nonce = noctalia.nowMs() })
+      end,
+    },
+  })
+  root.children = root.children or {}
+  local file = noctalia.getConfig("commands_file") or "~/.config/noctalia/command-palette.json"
+  local count, err = Custom.attach(root, file)
+  customError = err
+  table.insert(root.children, Catalog.cat("palette", "Command Palette", "command", {
+    Catalog.act("edit-commands", "Edit custom commands", "edit", function()
+      local path = noctalia.expandPath(file)
+      if not noctalia.fileExists(path) then
+        local example = noctalia.readFile((noctalia.pluginDir() or "") .. "/commands.example.json")
+        if example then
+          noctalia.writeFile(path, example)
+        end
+      end
+      noctalia.openPath(path)
+    end, { subtitle = file .. " · " .. tostring(count) .. " custom item(s)" }),
+    Catalog.act("palette-settings", "Palette settings", "settings", function()
+      noctalia.openSettings()
+    end),
+  }, { keywords = "custom commands palette" }))
+  if customError then
+    table.insert(root.children, 1, Catalog.info("Custom commands: " .. customError, file, "alert-triangle"))
+  end
+  assignUids(root, nil)
+end
+
+-- ── activation ──────────────────────────────────────────────────────────────
+
+local function selectedEntry()
+  local f = top()
+  return items[f.sel]
+end
+
+local function startEdit(entry)
+  local n = entry.node
+  local v = values[entry.uid]
+  local text = ""
+  if n.kind == "number" then
+    text = v ~= nil and tostring(v) or ""
+  elseif n.kind == "text" and not n.password then
+    text = v ~= nil and tostring(v) or ""
+  end
+  searchGen += 1
+  editing = { uid = entry.uid, entry = entry, text = text, gen = searchGen }
+end
+
+local function commitEdit()
+  local e = editing
+  editing = nil
+  searchGen += 1
+  if not e then
+    return
+  end
+  local n = e.entry.node
+  if n.kind == "number" then
+    local v = tonumber(e.text)
+    if v then
+      v = math.max(n.min or v, math.min(n.max or v, v))
+      setValue(e.entry, v)
+      return
+    end
+  else
+    setValue(e.entry, e.text)
+    if n.password then
+      values[e.uid] = ""
+    end
+    return
+  end
+  render()
+end
+
+local function cancelEdit()
+  editing = nil
+  searchGen += 1
+end
+
+local function optionIndex(entry, list)
+  local cur = values[entry.uid]
+  for i, o in ipairs(list) do
+    if o.value == cur then
+      return i
+    end
+  end
+  return 0
+end
+
+local function openChoice(entry)
+  local owner = entry
+  local n = entry.node
+  local virtual = {
+    id = n.id .. "-options",
+    title = n.title,
+    glyph = n.glyph,
+    kind = "category",
+    load = function(cb)
+      local function build(list)
+        local out = {}
+        for _, o in ipairs(list) do
+          local isCur = o.value == values[owner.uid]
+          table.insert(out, {
+            id = "opt-" .. U.slug(tostring(o.value)),
+            title = o.label or tostring(o.value),
+            subtitle = (o.label ~= o.value) and tostring(o.value) or nil,
+            glyph = isCur and "check" or "point",
+            kind = "action",
+            close = false,
+            run = function()
+              setValue(owner, o.value)
+              pop()
+            end,
+          })
+        end
+        cb(out)
+      end
+      loadOptions(owner, build)
+    end,
+  }
+  assignUids(virtual, entry.uid)
+  loaded[virtual._uid] = nil
+  table.insert(stack, { node = virtual, sel = 1, query = "" })
+  itemsDirty = true
+  ensureLoaded(virtual, true)
+  searchGen += 1
+end
+
+local function activate(entry)
+  if not entry then
+    return
+  end
+  local n = entry.node
+  if n.kind == "category" then
+    pushEntry(entry)
+  elseif n.kind == "action" then
+    if n.confirm and confirmUid ~= entry.uid then
+      confirmUid = entry.uid
+      render()
+      return
+    end
+    confirmUid = nil
+    local closeAfter = n.close ~= false and noctalia.getConfig("close_after_action") ~= false
+    local ctx = makeCtx(entry)
+    if closeAfter then
+      closePalette()
+    end
+    local ok, err = pcall(n.run, ctx)
+    if not ok then
+      noctalia.notifyError(n.title, tostring(err))
+    end
+    if closeAfter then
+      return
+    end
+  elseif n.kind == "toggle" then
+    setValue(entry, not (values[entry.uid] == true))
+    return
+  elseif n.kind == "number" or n.kind == "text" then
+    startEdit(entry)
+  elseif n.kind == "choice" then
+    openChoice(entry)
+  end
+  render()
+end
+
+local function adjust(entry, dir)
+  if not entry then
+    if dir < 0 and pop() then
+      render()
+    end
+    return
+  end
+  local n = entry.node
+  if n.kind == "toggle" then
+    local want = dir > 0
+    if values[entry.uid] ~= want then
+      setValue(entry, want)
+    end
+  elseif n.kind == "number" then
+    local v = values[entry.uid]
+    if v == nil then
+      return
+    end
+    local step = n.step or 1
+    local nv = math.max(n.min or -math.huge, math.min(n.max or math.huge, v + dir * step))
+    nv = math.floor(nv / step + 0.5) * step
+    if nv ~= v then
+      setValue(entry, nv)
+    end
+  elseif n.kind == "choice" then
+    local list = optionCache[entry.uid]
+    if not list then
+      loadOptions(entry, function(l)
+        if #l > 0 then
+          adjust(entry, dir)
+        end
+      end)
+      return
+    end
+    if #list == 0 then
+      return
+    end
+    local i = optionIndex(entry, list) + dir
+    if i < 1 then
+      i = #list
+    elseif i > #list then
+      i = 1
+    end
+    setValue(entry, list[i].value)
+  elseif n.kind == "category" and dir > 0 then
+    pushEntry(entry)
+    render()
+  elseif dir < 0 then
+    if pop() then
+      render()
+    end
+  end
+end
+
+local function move(delta)
+  local f = top()
+  if #items == 0 then
+    return
+  end
+  local s = f.sel + delta
+  if math.abs(delta) == 1 then
+    if s < 1 then
+      s = #items
+    elseif s > #items then
+      s = 1
+    end
+  else
+    s = math.max(1, math.min(#items, s))
+  end
+  f.sel = s
+  confirmUid = nil
+  render()
+end
+
+-- ── rendering ───────────────────────────────────────────────────────────────
+
+local function valueText(entry)
+  local n, v = entry.node, values[entry.uid]
+  if n.kind == "number" then
+    return v ~= nil and (tostring(v) .. (n.unit or "")) or "…"
+  elseif n.kind == "choice" then
+    if v == nil then
+      return "…"
+    end
+    for _, o in ipairs(optionCache[entry.uid] or {}) do
+      if o.value == v then
+        return o.label or tostring(v)
+      end
+    end
+    return tostring(v)
+  elseif n.kind == "text" then
+    if n.password then
+      return ""
+    end
+    return v ~= nil and tostring(v) or "…"
+  end
+  return ""
+end
+
+local function rightSide(entry, selected)
+  local n, uid = entry.node, entry.uid
+  local muted = "on_surface_variant"
+  if editing and editing.uid == uid then
+    return ui.input({
+      key = "edit-" .. editing.gen,
+      value = editing.text,
+      placeholder = n.placeholder or "",
+      password = n.password == true,
+      focus = true,
+      width = 280,
+      controlSize = "sm",
+      onChange = function(t)
+        if editing then
+          editing.text = t
+        end
+      end,
+    })
+  end
+  if n.kind == "category" then
+    return ui.glyph({ name = "chevron-right", size = 18, color = muted })
+  elseif n.kind == "toggle" then
+    local v = values[uid]
+    return ui.toggle({
+      key = "tg-" .. uid,
+      checked = v == true,
+      enabled = v ~= nil,
+      onChange = function(s)
+        setValue(entry, s == "true")
+      end,
+    })
+  elseif n.kind == "number" then
+    local v = values[uid]
+    return ui.row({ gap = 10, align = "center" }, {
+      ui.slider({
+        key = "sl-" .. uid,
+        min = n.min or 0,
+        max = n.max or 100,
+        step = n.step or 1,
+        value = v or (n.min or 0),
+        enabled = v ~= nil,
+        width = 150,
+        controlSize = "sm",
+        onChange = function(s)
+          local nv = tonumber(s)
+          if nv and nv ~= values[uid] then
+            values[uid] = nv
+            setAt[uid] = noctalia.nowMs()
+            render()
+          end
+        end,
+        onDragEnd = function()
+          local nv = values[uid]
+          if nv ~= nil then
+            setValue(entry, nv)
+          end
+        end,
+      }),
+      ui.label({ text = valueText(entry), width = 52, textAlign = "end", fontWeight = "semibold", color = selected and "primary" or "on_surface" }),
+    })
+  elseif n.kind == "choice" then
+    return ui.row({ gap = 6, align = "center" }, {
+      ui.glyph({ name = "chevron-left", size = 14, color = muted }),
+      ui.label({ text = valueText(entry), maxWidth = 220, maxLines = 1, color = selected and "primary" or "on_surface" }),
+      ui.glyph({ name = "chevron-right", size = 14, color = muted }),
+    })
+  elseif n.kind == "text" then
+    return ui.row({ gap = 8, align = "center" }, {
+      ui.label({ text = valueText(entry), maxWidth = 220, maxLines = 1, color = muted }),
+      ui.glyph({ name = n.password and "key" or "pencil", size = 16, color = muted }),
+    })
+  elseif n.kind == "action" then
+    if confirmUid == uid then
+      return ui.label({ text = "Enter again to confirm", color = "error", fontWeight = "semibold" })
+    end
+    return ui.glyph({ name = "corner-down-left", size = 16, color = selected and "primary" or "#00000000" })
+  end
+  return ui.spacer({ width = 1 })
+end
+
+local function rowFor(i, entry, selected)
+  local n = entry.node
+  local subtitle = n.subtitle
+  if entry.path and entry.path ~= "" then
+    subtitle = entry.path .. (subtitle and ("  ·  " .. subtitle) or "")
+  end
+  local titleColor = (n.destructive and "error") or (n.kind == "info" and "on_surface_variant") or "on_surface"
+  local textCol = {
+    ui.label({ text = n.title or "?", fontSize = 14, fontWeight = selected and "semibold" or "medium", color = titleColor, maxLines = 1, maxWidth = 330 }),
+  }
+  if subtitle and subtitle ~= "" then
+    table.insert(textCol, ui.label({ text = subtitle, fontSize = 11, color = "on_surface_variant", maxLines = 1, maxWidth = 330 }))
+  end
+  return ui.row({
+    key = "row-" .. entry.uid,
+    gap = 12,
+    align = "center",
+    paddingH = 12,
+    height = ROW_H - 4,
+    radius = 10,
+    fill = selected and "primary/0.14" or "#00000000",
+    border = selected and "primary/0.45" or "#00000000",
+    borderWidth = 1,
+    onClick = function()
+      top().sel = i
+      activate(entry)
+    end,
+  }, {
+    ui.column({ width = 34, height = 34, radius = 9, align = "center", justify = "center", fill = selected and "primary/0.18" or "surface_container_high" }, {
+      ui.glyph({ name = n.glyph or "point", size = 18, color = selected and "primary" or "on_surface_variant" }),
+    }),
+    ui.column({ gap = 1, flexGrow = 1, justify = "center" }, textCol),
+    rightSide(entry, selected),
+  })
+end
+
+local function breadcrumb()
+  local parts = {}
+  for i, f in ipairs(stack) do
+    if i > 1 then
+      table.insert(parts, f.node.title)
+    end
+  end
+  if #parts == 0 then
+    return "Command Palette"
+  end
+  return table.concat(parts, "  ›  ")
+end
+
+local function hint(key, text)
+  return ui.row({ gap = 5, align = "center" }, {
+    ui.row({ paddingH = 6, paddingV = 1, radius = 5, fill = "surface_container_high", border = "outline_variant", borderWidth = 1 }, {
+      ui.label({ text = key, fontSize = 10, fontWeight = "semibold", color = "on_surface_variant" }),
+    }),
+    ui.label({ text = text, fontSize = 11, color = "on_surface_variant" }),
+  })
+end
+
+function render()
+  renderQueued = false
+  if not isOpen or not root then
+    return
+  end
+  local t0 = noctalia.nowMs()
+  computeItems()
+  clampSel()
+  local f = top()
+  for _, e in ipairs(items) do
+    if e.node.get then
+      fetchValue(e, false)
+    end
+    if e.node.kind == "choice" and not optionCache[e.uid] then
+      loadOptions(e, nil)
+    end
+  end
+
+  local headerChildren = {}
+  if #stack > 1 then
+    table.insert(headerChildren, ui.button({
+      glyph = "arrow-left",
+      variant = "ghost",
+      controlSize = "sm",
+      tooltip = "Back (Esc)",
+      onClick = function()
+        pop()
+        render()
+      end,
+    }))
+  else
+    table.insert(headerChildren, ui.glyph({ name = "command", size = 18, color = "primary" }))
+  end
+  table.insert(headerChildren, ui.label({ text = breadcrumb(), fontSize = 13, fontWeight = "semibold", color = "on_surface", maxLines = 1, maxWidth = 520, flexGrow = 1 }))
+  table.insert(headerChildren, ui.button({
+    glyph = "x",
+    variant = "ghost",
+    controlSize = "sm",
+    tooltip = "Close",
+    onClick = closePalette,
+  }))
+
+  local placeholder = #stack > 1 and ("Search in " .. f.node.title .. " …") or "Search settings and commands …"
+
+  -- Only a window of rows around the selection is built (CPU budget).
+  local first = math.max(1, math.min(f.sel - math.floor(WINDOW / 2), #items - WINDOW + 1))
+  local last = math.min(#items, first + WINDOW - 1)
+  local rows = {}
+  for i = first, last do
+    table.insert(rows, rowFor(i, items[i], i == f.sel))
+  end
+  if #rows == 0 then
+    table.insert(rows, ui.column({ height = ROW_H * 2, align = "center", justify = "center", gap = 6 }, {
+      ui.glyph({ name = "search-off", size = 26, color = "on_surface_variant" }),
+      ui.label({ text = "Nothing found", color = "on_surface_variant" }),
+    }))
+  end
+  local visibleRows = math.max(2, math.min(#items, MAX_ROWS))
+  local sel = items[f.sel]
+
+  local footer = {
+    hint("↑↓", "select"),
+    hint("⏎", sel and ((sel.node.kind == "category" or sel.node.kind == "choice") and "open" or (sel.node.kind == "action") and "run" or (sel.node.kind == "toggle") and "toggle" or "edit") or "open"),
+    hint("←→", "change"),
+    hint("Esc", #stack > 1 and "back" or "close"),
+    ui.spacer({ flexGrow = 1 }),
+  }
+  if hiddenCount > 0 then
+    table.insert(footer, ui.label({ text = "+" .. hiddenCount .. " more", fontSize = 11, color = "on_surface_variant" }))
+  else
+    table.insert(footer, ui.label({ text = tostring(#items) .. " item(s)", fontSize = 11, color = "on_surface_variant" }))
+  end
+
+  panel.render(ui.column({ gap = 10 }, {
+    ui.row({ gap = 8, align = "center", height = 32 }, headerChildren),
+    ui.input({
+      key = "search-" .. searchGen,
+      value = f.query or "",
+      placeholder = placeholder,
+      focus = editing == nil,
+      controlSize = "lg",
+      onChange = function(text)
+        local fr = top()
+        if fr.query ~= text then
+          fr.query = text
+          itemsDirty = true
+          fr.sel = 1
+          confirmUid = nil
+          render()
+        end
+      end,
+    }),
+    ui.scroll({ height = visibleRows * ROW_H, gap = 4, revealKey = sel and ("row-" .. sel.uid) or nil }, rows),
+    ui.separator({}),
+    ui.row({ gap = 14, align = "center" }, footer),
+  }))
+  local dt = noctalia.nowMs() - t0
+  if dt > 6 then
+    noctalia.log(string.format("render took %d ms (%d items)", dt, #items))
+  end
+end
+
+-- ── keys ────────────────────────────────────────────────────────────────────
+
+local REPEATABLE = { Up = true, Down = true, Left = true, Right = true, ["ctrl+n"] = true, ["ctrl+p"] = true, ["ctrl+j"] = true, ["ctrl+k"] = true, Tab = true, ["shift+ISO_Left_Tab"] = true, Page_Up = true, Page_Down = true }
+
+local function handleKey(chord)
+  if chord == "Return" or chord == "KP_Enter" then
+    if editing then
+      commitEdit()
+    else
+      activate(selectedEntry())
+    end
+    return
+  end
+  if editing then
+    if chord == "Up" or chord == "Down" or chord == "Tab" or chord == "shift+ISO_Left_Tab" then
+      cancelEdit()
+      move((chord == "Up" or chord == "shift+ISO_Left_Tab") and -1 or 1)
+    end
+    return -- Left/Right etc. are swallowed while a field is edited
+  end
+  if chord == "Up" or chord == "ctrl+p" or chord == "ctrl+k" or chord == "shift+ISO_Left_Tab" then
+    move(-1)
+  elseif chord == "Down" or chord == "ctrl+n" or chord == "ctrl+j" or chord == "Tab" then
+    move(1)
+  elseif chord == "Page_Up" then
+    move(-MAX_ROWS)
+  elseif chord == "Page_Down" then
+    move(MAX_ROWS)
+  elseif chord == "Left" then
+    adjust(selectedEntry(), -1)
+  elseif chord == "Right" then
+    adjust(selectedEntry(), 1)
+  elseif chord == "alt+Left" or chord == "alt+Up" then
+    if not pop() then
+      closePalette()
+      return
+    end
+    render()
+  elseif chord == "ctrl+r" then
+    itemsDirty = true
+    ensureLoaded(top().node, true)
+    for _, e in ipairs(items) do
+      fetchValue(e, true)
+    end
+    render()
+  end
+end
+
+function onKey(chord, pressed)
+  if not pressed then
+    if held and held.chord == chord then
+      held = nil
+    end
+    return
+  end
+  handleKey(chord)
+  if REPEATABLE[chord] then
+    local now = noctalia.nowMs()
+    held = { chord = chord, since = now, last = now }
+    panel.setNeedsFrameTick(true)
+  end
+end
+
+-- Host key repeat is filtered for captured chords; repeat them ourselves.
+function onFrameTick(_dt)
+  if not isOpen then
+    panel.setNeedsFrameTick(false)
+    return
+  end
+  if held then
+    local now = noctalia.nowMs()
+    if now - held.since >= REPEAT_DELAY and now - held.last >= REPEAT_RATE then
+      held.last = now
+      handleKey(held.chord)
+    end
+  end
+  if renderQueued then
+    render()
+  end
+  if not held and not renderQueued then
+    panel.setNeedsFrameTick(false)
+  end
+end
+
+-- ── lifecycle ───────────────────────────────────────────────────────────────
+
+local function openPath(path)
+  -- "network/wifi-networks": descend by ids from the root.
+  local node = root
+  for part in string.gmatch(path, "[^/]+") do
+    local found = nil
+    for _, c in ipairs(childrenOf(node)) do
+      if c.id == part and c.kind == "category" then
+        found = c
+        break
+      end
+    end
+    if not found then
+      return
+    end
+    pushNode(found)
+    node = found
+  end
+end
+
+function onOpen(context)
+  isOpen = true
+  closing = false
+  held = nil
+  if context == "__reopen" and root then
+    -- Escape-back: keep the navigation state.
+  else
+    buildRoot()
+    values = {}
+    setAt = {}
+    optionCache = {}
+    resetToRoot()
+    preload(root)
+    if context and context ~= "" then
+      openPath(context)
+    end
+  end
+  searchGen += 1
+  lastRefresh = noctalia.nowMs()
+  panel.setWantsSecondTicks(true)
+  render()
+end
+
+function onClose()
+  isOpen = false
+  held = nil
+  renderQueued = false
+  panel.setNeedsFrameTick(false)
+  local intent = noctalia.state.get("closeIntent")
+  local intentional = closing or (type(intent) == "number" and noctalia.nowMs() - intent < 1500)
+  closing = false
+  if intentional then
+    resetToRoot()
+    return
+  end
+  -- Escape (host-owned) or another panel replaced us.
+  if editing then
+    cancelEdit()
+  elseif confirmUid then
+    confirmUid = nil
+  elseif not pop() then
+    resetToRoot()
+    return
+  end
+  noctalia.state.set("reopen", noctalia.nowMs())
+end
+
+-- Second ticks while open: re-read visible values now and then.
+function update()
+  if not isOpen or editing then
+    return
+  end
+  local now = noctalia.nowMs()
+  if now - lastRefresh >= REFRESH_MS then
+    lastRefresh = now
+    for _, e in ipairs(items) do
+      if e.node.get and not (setAt[e.uid] and now - setAt[e.uid] < 2000) then
+        fetchValue(e, true)
+      end
+    end
+  end
+end
+
+noctalia.state.watch("single", function(s)
+  if not root or type(s) ~= "table" then
+    return
+  end
+  for _, e in ipairs(items) do
+    if e.node.id == "toggle-single-monitor" then
+      values[e.uid] = s.enabled == true
+    end
+  end
+  requestRender()
+end)

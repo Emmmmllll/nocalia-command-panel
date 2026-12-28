@@ -1,0 +1,8 @@
+{
+  "settings": {
+    "commands_file": { "label": "Custom commands file", "description": "JSON file with your own palette entries (see commands.example.json in the plugin folder)." },
+    "close_after_action": { "label": "Close after running an action", "description": "Toggles, numbers and choices always keep the palette open." },
+    "max_results": { "label": "Maximum visible results" },
+    "blackout_opacity": { "label": "Single monitor: blackout opacity", "description": "1.0 is fully black; lower values only dim the inactive monitors." }
+  }
+}

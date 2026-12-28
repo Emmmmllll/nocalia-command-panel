@@ -1,0 +1,99 @@
+{
+  "items": [
+    {
+      "parent": "session",
+      "title": "Reboot to Windows",
+      "glyph": "brand-windows",
+      "keywords": "windows dualboot efibootmgr",
+      "type": "action",
+      "confirm": true,
+      "run": "pkexec efibootmgr --bootnext 0001 && systemctl reboot"
+    },
+    {
+      "parent": "display",
+      "title": "Toggle niri overview",
+      "glyph": "layout-grid",
+      "type": "action",
+      "run": [
+        "niri",
+        "msg",
+        "action",
+        "toggle-overview"
+      ]
+    },
+    {
+      "parent": "appearance",
+      "title": "Bar end margin",
+      "glyph": "arrows-horizontal",
+      "type": "number",
+      "config": "bar.default.margin_ends",
+      "min": 0,
+      "max": 40,
+      "step": 2,
+      "unit": " px"
+    },
+    {
+      "parent": "appearance",
+      "title": "Wallpaper color scheme",
+      "glyph": "color-swatch",
+      "type": "choice",
+      "config": "theme.wallpaper_scheme",
+      "options": [
+        "vibrant",
+        "faithful",
+        "soft",
+        "muted",
+        "m3-tonal-spot",
+        "m3-content",
+        "m3-fruit-salad",
+        "m3-rainbow",
+        "m3-monochrome",
+        "dysfunctional"
+      ]
+    },
+    {
+      "parent": "notifications",
+      "title": "Send test notification",
+      "glyph": "message",
+      "type": "text",
+      "placeholder": "Message text",
+      "get": "echo",
+      "set": [
+        "noctalia",
+        "msg",
+        "notification-show",
+        "Test",
+        "{value}"
+      ]
+    },
+    {
+      "title": "Dev",
+      "glyph": "code",
+      "type": "category",
+      "keywords": "development programmieren",
+      "children": [
+        {
+          "title": "Edit niri config",
+          "glyph": "edit",
+          "run": [
+            "xdg-open",
+            "/home/YOU/.config/niri/config.kdl"
+          ]
+        },
+        {
+          "title": "Validate niri config",
+          "glyph": "check",
+          "run": "niri validate && noctalia msg notification-show niri 'config ok'"
+        },
+        {
+          "title": "Docker service",
+          "glyph": "brand-docker",
+          "type": "toggle",
+          "get": "systemctl is-active docker",
+          "on": "pkexec systemctl start docker",
+          "off": "pkexec systemctl stop docker"
+        }
+      ]
+    }
+  ]
+}
