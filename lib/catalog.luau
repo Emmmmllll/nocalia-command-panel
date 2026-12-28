@@ -467,6 +467,58 @@ local function ccTabs()
   return out
 end
 
+-- ── state readers for toggles ───────────────────────────────────────────────
+
+-- Noctalia's caffeine holds a logind "idle" inhibitor with the reason "Caffeine".
+local function caffeineState(cb)
+  U.run({ "systemd-inhibit", "--list", "--no-pager", "--no-legend" }, function(out, code)
+    if code ~= 0 then
+      cb(nil)
+      return
+    end
+    for _, line in ipairs(U.lines(out)) do
+      if string.find(line, "noctalia", 1, true) and string.find(line, "%sidle%s") and string.find(line, "Caffeine", 1, true) then
+        cb(true)
+        return
+      end
+    end
+    cb(false)
+  end)
+end
+
+local function networkConnected(cb)
+  U.run({ "nmcli", "-t", "-f", "STATE", "general" }, function(out, code)
+    cb(code == 0 and string.sub(U.trim(out), 1, 9) == "connected")
+  end)
+end
+
+-- niri lists the configured layouts; elsewhere only cycling is available.
+local function keyboardLayout()
+  if noctalia.compositor.name() ~= "niri" then
+    return ipc("kb-layout", "Next keyboard layout", "keyboard", "keyboard-layout-cycle", { close = false, keywords = "tastatur" })
+  end
+  local function query(cb)
+    U.run({ "niri", "msg", "-j", "keyboard-layouts" }, function(out)
+      cb(noctalia.json.decode(out))
+    end)
+  end
+  return choice("kb-layout", "Keyboard layout", "keyboard", function(cb)
+    query(function(d)
+      local res = {}
+      for i, name in ipairs((type(d) == "table" and d.names) or {}) do
+        table.insert(res, { value = tostring(i - 1), label = name })
+      end
+      cb(res)
+    end)
+  end, function(cb)
+    query(function(d)
+      cb(type(d) == "table" and d.current_idx ~= nil and tostring(d.current_idx) or nil)
+    end)
+  end, function(v)
+    U.run({ "niri", "msg", "action", "switch-layout", v })
+  end, { keywords = "tastatur layout sprache", hideOptionValues = true })
+end
+
 -- ── tree ────────────────────────────────────────────────────────────────────
 
 -- The default command tree. Its static nodes become built-in entries of the commands
@@ -504,7 +556,15 @@ function M.build(env)
         preload = true,
         keywords = "ethernet lan profile verbindungen",
       }),
-      ipc("network-toggle", "Disconnect / reconnect active network", "plug-off", "network-toggle", { close = false }),
+      tog("network-toggle", "Network connected", "plug-connected", networkConnected, function(v)
+        -- network-toggle disconnects the active network or reconnects when none is up;
+        -- only send it when the wanted state differs from the current one.
+        networkConnected(function(cur)
+          if cur ~= v then
+            U.msg("network-toggle")
+          end
+        end)
+      end, { keywords = "disconnect reconnect trennen verbinden" }),
       panelOpen("network-panel", "Open network panel", "layout-sidebar-right", "control-center", "network"),
       act("nm-editor", "Connection editor", "edit", function()
         U.run({ "nm-connection-editor" })
@@ -554,7 +614,12 @@ function M.build(env)
     }, { keywords = "sound ton" }),
 
     cat("media", "Media", "music", {
-      ipc("media-toggle", "Play / pause", "player-play", "media toggle", { close = false }),
+      tog("media-toggle", "Playing", "player-play", function(cb)
+        local p = noctalia.mediaPlayer()
+        cb(p ~= nil and p.status == "Playing")
+      end, function(v)
+        U.msg(v and "media play" or "media pause")
+      end, { keywords = "play pause abspielen" }),
       ipc("media-next", "Next track", "player-skip-forward", "media next", { close = false }),
       ipc("media-prev", "Previous track", "player-skip-back", "media previous", { close = false }),
       ipc("media-stop", "Stop", "player-stop", "media stop", { close = false }),
@@ -588,7 +653,9 @@ function M.build(env)
         U.msg({ "brightness-set", tostring(v) .. "%" })
       end, { keywords = "helligkeit" }),
       cat("monitors", "Focus monitor", "device-desktop", {}, { load = loadMonitors, preload = true }),
-      ipc("caffeine", "Toggle caffeine (keep awake)", "coffee", "caffeine-toggle", { close = false, keywords = "idle inhibit wach" }),
+      tog("caffeine", "Caffeine (keep awake)", "coffee", caffeineState, function(v)
+        U.msg(v and "caffeine-enable" or "caffeine-disable")
+      end, { keywords = "idle inhibit wach toggle-caffeine" }),
       ipcLater("dpms-off", "Turn all monitors off", "power", "dpms-off", { keywords = "dpms bildschirm aus" }),
     }, { keywords = "monitor bildschirm screen" }),
 
@@ -611,10 +678,16 @@ function M.build(env)
       choice("bar-position", "Bar position", "layout-navbar", opts({ "top", "bottom", "left", "right" }),
         configGet("bar.default.position"), configSet("bar.default.position", "string")),
       tog("bar-capsule", "Bar capsules", "pill", configGet("bar.default.capsule"), configSet("bar.default.capsule", "bool")),
-      ipc("dock-toggle", "Toggle dock", "layout-bottombar", "dock-toggle", { close = false }),
-      ipc("desktop-widgets-toggle", "Toggle desktop widgets", "layout-dashboard", "desktop-widgets-toggle", { close = false }),
+      -- dock-show / dock-hide persist into dock.enabled, so the config value is the state.
+      tog("dock-toggle", "Dock", "layout-bottombar", configGet("dock.enabled"), function(v)
+        U.msg(v and "dock-show" or "dock-hide")
+      end),
+      -- The IPC toggles for desktop widgets and OSD are runtime-only and unreadable;
+      -- the saved settings are, so these switches use them.
+      tog("desktop-widgets-toggle", "Desktop widgets", "layout-dashboard", configGet("desktop_widgets.enabled"),
+        configSet("desktop_widgets.enabled", "bool")),
       ipcLater("desktop-widgets-edit", "Edit desktop widgets", "edit", "desktop-widgets-edit"),
-      ipc("osd-toggle", "Toggle OSD popups", "badge", "osd-toggle", { close = false }),
+      tog("osd-toggle", "OSD popups", "badge", configGet("osd.enabled"), configSet("osd.enabled", "bool")),
       ipc("templates-apply", "Apply theme templates", "template", "templates-apply"),
     }, { keywords = "theme design aussehen" }),
 
@@ -685,7 +758,7 @@ function M.build(env)
       }),
       cat("plugins", "Plugins", "puzzle", {}, { load = loadPlugins, deepSearch = false }),
       ipc("clipboard-clear", "Clear clipboard history", "clipboard-x", "clipboard-clear", { close = false, confirm = true }),
-      ipc("kb-layout", "Next keyboard layout", "keyboard", "keyboard-layout-cycle", { close = false, keywords = "tastatur" }),
+      keyboardLayout(),
       ipc("config-reload", "Reload config", "refresh", "config-reload", { close = false }),
       ipc("greeter-sync", "Sync greeter", "user-circle", "greeter-sync", { close = false }),
       choice("log-level", "Log level", "file-text", opts({ "debug", "info", "warn", "error" }), function(cb)

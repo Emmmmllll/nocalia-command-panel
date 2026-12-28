@@ -522,14 +522,28 @@ local SINGLE_MONITOR = {
   end,
 }
 
+-- Built once per panel runtime: the default catalog (closures only, no state).
+local defaultsCache = nil
+-- The runtime tree is reused while the commands file is unchanged (same decoded
+-- table from the cache), so opening the palette allocates almost nothing; the
+-- incremental GC otherwise bills that garbage to the next callbacks.
+local builtFrom = nil
+
 local function buildRoot()
-  -- Built-in defaults (behaviour) + the commands file (structure, overrides, custom).
-  local defaultsRoot = Catalog.build({ singleMonitor = SINGLE_MONITOR })
-  local defaults, order = Tree.indexDefaults(defaultsRoot)
+  if not defaultsCache then
+    local defaultsRoot = Catalog.build({ singleMonitor = SINGLE_MONITOR })
+    local byKey, order = Tree.indexDefaults(defaultsRoot)
+    defaultsCache = { root = defaultsRoot, byKey = byKey, order = order }
+  end
+  local defaults, order = defaultsCache.byKey, defaultsCache.order
   local file = noctalia.getConfig("commands_file") or "~/.config/noctalia/command-palette.json"
   local data, err = Tree.load(file, order, (noctalia.pluginDir() or "") .. "/commands.example.json")
+  if root and data and builtFrom and builtFrom.data == data and builtFrom.file == file then
+    return
+  end
+  builtFrom = data and { data = data, file = file } or nil
   customError = err
-  root = Catalog.cat("root", "Command Palette", "command", data and Tree.buildRuntime(data, defaults) or defaultsRoot.children)
+  root = Catalog.cat("root", "Command Palette", "command", data and Tree.buildRuntime(data, defaults) or defaultsCache.root.children)
   -- Fixed, outside the file: the palette's own management must always be reachable.
   table.insert(root.children, Catalog.cat("palette", "Command Palette", "command", {
     Manage.category({ file = file, defaults = defaults, order = order }),
@@ -977,6 +991,8 @@ function render()
   }))
   local dt = noctalia.nowMs() - t0
   if dt > 6 then
+    -- Wall clock: includes time the worker thread was descheduled, so this overstates
+    -- the CPU time Noctalia's 12 ms budget actually meters.
     noctalia.log(string.format("render took %d ms (%d items)", dt, #items))
   end
 end

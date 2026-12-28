@@ -341,7 +341,15 @@ end
 -- Reads the file (seeding it from `examplePath` when missing), migrates it, auto-adds
 -- built-ins and writes it back when anything changed. Returns data or (nil, err).
 function M.load(file, order, examplePath)
-  local data, err, existed = M.read(file)
+  local existed = noctalia.fileExists(noctalia.expandPath(file))
+  local data, err
+  if existed then
+    -- Unchanged file: the cached decode (same table as last time) is reused. Any
+    -- change made below is written right away, which refreshes the cache.
+    data, err = M.peek(file)
+  else
+    data, err = M.read(file)
+  end
   if not data then
     return nil, err
   end

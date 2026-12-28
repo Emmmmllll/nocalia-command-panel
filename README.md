@@ -24,6 +24,8 @@ single-monitor mode that blacks out every monitor except the focused one.
 - `wpctl` (WirePlumber) and `pactl` (PipeWire/PulseAudio): volume, mute and audio devices.
 - `powerprofilesctl` (power-profiles-daemon): power profile.
 - `brightnessctl`: reading the brightness value.
+- `systemd-inhibit` (systemd): reading whether caffeine is on (Noctalia's caffeine holds a
+  logind idle inhibitor).
 - `niri`: focusing monitors. Single-monitor mode follows focus through the niri event
   stream; on other compositors it falls back to polling the focused output once per second.
 
@@ -80,10 +82,10 @@ header has back and close buttons.
 
 ### Built-in categories
 
-Network (Wi-Fi, networks with password entry, VPN, connections), Bluetooth (power,
+Network (Wi-Fi, connected state, networks with password entry, VPN, connections), Bluetooth (power,
 devices, scan), Audio (volume, mute, output/input device), Media, Display (single-monitor
 mode, night light, brightness, monitors, caffeine), Appearance (dark mode, bar, dock,
-desktop widgets, OSD), Wallpaper, Notifications (do not disturb), Power & Session (with
+desktop widgets, OSD popups), Wallpaper, Notifications (do not disturb), Power & Session (with
 confirmation for destructive actions, power profile), Screenshot, and Noctalia (settings
 sections, control center tabs, panels, plugins, log level, generic `config-set`).
 
