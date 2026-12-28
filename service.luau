@@ -8,8 +8,6 @@
 --
 -- Shared state:
 --   "single"       { enabled, active }  published for the panel and the blackout layer
---   "closeIntent"  ms timestamp; the panel treats a close shortly after it as intentional
---   "reopen"       ms timestamp; set by the panel after an Escape-back, we reopen it
 --   "cmd"          { action, nonce }    commands from the panel
 
 local U = require("./lib/util.luau")
@@ -122,12 +120,7 @@ end
 
 -- ── palette open/close ──────────────────────────────────────────────────────
 
-local function markIntent()
-  noctalia.state.set("closeIntent", noctalia.nowMs())
-end
-
 local function togglePalette()
-  markIntent()
   noctalia.togglePanel(U.PANEL)
 end
 
@@ -138,23 +131,6 @@ local function openPalette(path)
   end
   U.run(argv)
 end
-
--- After an Escape-back the panel asks to be reopened one level up. Skip it when
--- another panel has taken over in the meantime (control center, launcher, ...).
-local lastReopen = 0
-noctalia.state.watch("reopen", function(ts)
-  if type(ts) ~= "number" or ts <= lastReopen or noctalia.nowMs() - ts > 2000 then
-    return
-  end
-  lastReopen = ts
-  U.msg("status", function(out)
-    local s = noctalia.json.decode(out)
-    if type(s) == "table" and s.panelOpen and s.activePanelId and s.activePanelId ~= U.PANEL then
-      return
-    end
-    U.run({ U.NOCTALIA, "msg", "panel-open", U.PANEL, "__reopen" })
-  end, 3000)
-end)
 
 noctalia.state.watch("cmd", function(cmd)
   if type(cmd) ~= "table" or type(cmd.nonce) ~= "number" or noctalia.nowMs() - cmd.nonce > 5000 then

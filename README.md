@@ -41,8 +41,7 @@ noctalia msg plugin emmmmllll/command-palette:service all toggle
 Mod+P { spawn "noctalia" "msg" "plugin" "emmmmllll/command-palette:service" "all" "toggle"; }
 ```
 
-The panel can also be toggled directly. This works, but Escape-goes-back only
-behaves correctly when you toggle through the service:
+The panel can also be toggled directly:
 
 ```sh
 noctalia msg panel-toggle emmmmllll/command-palette:panel
@@ -55,11 +54,15 @@ noctalia msg panel-toggle emmmmllll/command-palette:panel
 | typing | Search. At the top level the whole tree is searched; inside a category only that category. |
 | Up / Down, Tab / Shift+Tab, Ctrl+N / Ctrl+P, Ctrl+J / Ctrl+K | Move the selection |
 | Page Up / Page Down | Jump |
-| Enter | Open a category, run an action, flip a toggle, edit a text or number, open a choice list, confirm an edit |
-| Left / Right | Toggle off / on, number minus / plus, cycle a choice. Right opens a category, Left goes back |
+| Left | Back one level |
+| Right | Open a category or a choice list |
+| Enter | Open a category, run an action, flip a toggle, open a choice list, or edit a text or number field |
+| In a field: Enter | Save. Nothing is written before Enter |
+| In a field: Up / Down | Leave the field without saving |
+| In a number field: Left / Right | Step the value; applied immediately (e.g. volume) |
 | Alt+Left / Alt+Up | Back |
 | Ctrl+R | Reload the current list and re-read values |
-| Escape | Back one level (or cancel an edit); closes the palette at the top level |
+| Escape | Close the palette |
 
 With the mouse: click a row to activate it; toggles and sliders work directly; the
 header has back and close buttons.
@@ -170,14 +173,16 @@ noctalia msg plugin emmmmllll/command-palette:service all single-monitor-off
   delete a command in the palette, `state.json` (single-monitor on/off) in the plugin data
   directory, and the plugin settings through `noctalia msg config-set`.
 - **Network:** none.
-- **Escape:** Noctalia reserves Escape for closing panels. On a sub-level the palette closes
-  and immediately reopens one level up, so a short close/open animation can be visible.
-  For the same reason an outside click does not close the palette.
+- **Closing:** Escape, an outside click, Super+P (or whatever runs `toggle`) and running an
+  action close the palette; it always reopens at the top level.
 - **Single-monitor mode is a blackout, not a power-off.** niri has no per-output DPMS, and
   turning an output off would remove it, so focus could no longer move to it. The overlay
   is click-through, so clicking a dark monitor focuses it.
-- While a text field is being edited, Left and Right are captured by the palette; use
-  Home, End, Ctrl+Left / Ctrl+Right or the mouse to move the cursor.
+- While a text field is being edited, Left and Right are captured by the palette (Noctalia
+  cannot change captured keys at runtime); use Home, End, Ctrl+Left / Ctrl+Right or the mouse
+  to move the cursor.
+- **Automation:** `noctalia msg plugin emmmmllll/command-palette:panel all key <chord>` presses
+  a captured key (e.g. `Down`, `Return`, `Right`) in the open palette.
 
 ## AI disclosure
 

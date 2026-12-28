@@ -4,17 +4,12 @@
 -- Keys (captured in plugin.toml):
 --   Up/Down, Tab/Shift+Tab, Ctrl+N/P, Ctrl+J/K  select
 --   Page_Up/Page_Down                           jump
---   Enter                                       open category / run / toggle / edit / confirm edit
---   Left/Right                                  change value (toggle, number, choice);
---                                               Right opens a category, Left goes back
+--   Left / Right                                back one level / open a category or choice list
+--   Enter                                       open / run / toggle / edit; in a field: save
+--   In a number field: Left/Right step the value live; Up/Down leave the field
 --   Alt+Left / Alt+Up                           back
 --   Ctrl+R                                      reload the current list
---   Escape                                      back one level; closes at the top level
---
--- Escape is owned by the host and always closes the panel, so a "back" Escape is
--- implemented by closing, popping the navigation stack and asking the service to
--- reopen the panel (state "reopen"). Intentional closes (Super+P, running an action,
--- the close button) set `closing` / state "closeIntent" first.
+--   Escape                                      close (host-owned)
 
 local U = require("./lib/util.luau")
 local Catalog = require("./lib/catalog.luau")
@@ -660,63 +655,6 @@ local function activate(entry)
   render()
 end
 
-local function adjust(entry, dir)
-  if not entry then
-    if dir < 0 and pop() then
-      render()
-    end
-    return
-  end
-  if isUnavailable(entry.uid, entry.node) then
-    return
-  end
-  local n = entry.node
-  if n.kind == "toggle" then
-    local want = dir > 0
-    if values[entry.uid] ~= want then
-      setValue(entry, want)
-    end
-  elseif n.kind == "number" then
-    local v = values[entry.uid]
-    if type(v) ~= "number" then
-      return
-    end
-    local step = n.step or 1
-    local nv = math.max(n.min or -math.huge, math.min(n.max or math.huge, v + dir * step))
-    nv = math.floor(nv / step + 0.5) * step
-    if nv ~= v then
-      setValue(entry, nv)
-    end
-  elseif n.kind == "choice" then
-    local list = optionCache[entry.uid]
-    if not list then
-      loadOptions(entry, function(l)
-        if #l > 0 then
-          adjust(entry, dir)
-        end
-      end)
-      return
-    end
-    if #list == 0 then
-      return
-    end
-    local i = optionIndex(entry, list) + dir
-    if i < 1 then
-      i = #list
-    elseif i > #list then
-      i = 1
-    end
-    setValue(entry, list[i].value)
-  elseif n.kind == "category" and dir > 0 then
-    pushEntry(entry)
-    render()
-  elseif dir < 0 then
-    if pop() then
-      render()
-    end
-  end
-end
-
 local function move(delta)
   local f = top()
   if #items == 0 then
@@ -775,7 +713,8 @@ local function rightSide(entry, selected)
       placeholder = n.placeholder or "",
       password = n.password == true,
       focus = true,
-      width = 280,
+      -- Text gets most of the row (commands are long); numbers stay compact.
+      width = n.kind == "number" and 140 or 400,
       controlSize = "sm",
       onChange = function(t)
         if editing then
@@ -852,12 +791,13 @@ local function rowFor(i, entry, selected)
   if entry.path and entry.path ~= "" then
     subtitle = entry.path .. (subtitle and ("  ·  " .. subtitle) or "")
   end
+  local textWidth = (editing and editing.uid == entry.uid and n.kind ~= "number") and 110 or 330
   local titleColor = (n.destructive and "error") or (n.kind == "info" and "on_surface_variant") or "on_surface"
   local textCol = {
-    ui.label({ text = n.title or "?", fontSize = 14, fontWeight = selected and "semibold" or "medium", color = titleColor, maxLines = 1, maxWidth = 330 }),
+    ui.label({ text = n.title or "?", fontSize = 14, fontWeight = selected and "semibold" or "medium", color = titleColor, maxLines = 1, maxWidth = textWidth }),
   }
   if subtitle and subtitle ~= "" then
-    table.insert(textCol, ui.label({ text = subtitle, fontSize = 11, color = "on_surface_variant", maxLines = 1, maxWidth = 330 }))
+    table.insert(textCol, ui.label({ text = subtitle, fontSize = 11, color = "on_surface_variant", maxLines = 1, maxWidth = textWidth }))
   end
   return ui.row({
     key = "row-" .. entry.uid,
@@ -929,7 +869,7 @@ function render()
       glyph = "arrow-left",
       variant = "ghost",
       controlSize = "sm",
-      tooltip = "Back (Esc)",
+      tooltip = "Back (←)",
       onClick = function()
         pop()
         render()
@@ -968,8 +908,8 @@ function render()
   local footer = {
     hint("↑↓", "select"),
     hint("⏎", sel and ((sel.node.kind == "category" or sel.node.kind == "choice") and "open" or (sel.node.kind == "action") and "run" or (sel.node.kind == "toggle") and "toggle" or "edit") or "open"),
-    hint("←→", "change"),
-    hint("Esc", #stack > 1 and "back" or "close"),
+    hint("←→", (editing and editing.entry.node.kind == "number") and "adjust" or "back / open"),
+    hint("Esc", "close"),
     ui.spacer({ flexGrow = 1 }),
   }
   if hiddenCount > 0 then
@@ -1015,6 +955,27 @@ end
 
 local REPEATABLE = { Up = true, Down = true, Left = true, Right = true, ["ctrl+n"] = true, ["ctrl+p"] = true, ["ctrl+j"] = true, ["ctrl+k"] = true, Tab = true, ["shift+ISO_Left_Tab"] = true, Page_Up = true, Page_Down = true }
 
+-- Left/Right inside a number field: step the value live and show it in the field.
+local function stepEdit(dir)
+  local e = editing
+  local n = e.entry.node
+  local cur = tonumber(e.text) or values[e.uid]
+  if type(cur) ~= "number" then
+    return
+  end
+  local step = n.step or 1
+  local nv = math.max(n.min or -math.huge, math.min(n.max or math.huge, cur + dir * step))
+  nv = math.floor(nv / step + 0.5) * step
+  if nv ~= values[e.uid] then
+    setValue(e.entry, nv)
+  end
+  -- ui.input is uncontrolled: a fresh key re-seeds it with the new value.
+  searchGen += 1
+  e.text = tostring(nv)
+  e.gen = searchGen
+  render()
+end
+
 local function handleKey(chord)
   if chord == "Return" or chord == "KP_Enter" then
     if editing then
@@ -1028,8 +989,10 @@ local function handleKey(chord)
     if chord == "Up" or chord == "Down" or chord == "Tab" or chord == "shift+ISO_Left_Tab" then
       cancelEdit()
       move((chord == "Up" or chord == "shift+ISO_Left_Tab") and -1 or 1)
+    elseif (chord == "Left" or chord == "Right") and editing.entry.node.kind == "number" then
+      stepEdit(chord == "Left" and -1 or 1)
     end
-    return -- Left/Right etc. are swallowed while a field is edited
+    return -- other captured keys are swallowed while a field is edited
   end
   if chord == "Up" or chord == "ctrl+p" or chord == "ctrl+k" or chord == "shift+ISO_Left_Tab" then
     move(-1)
@@ -1040,9 +1003,16 @@ local function handleKey(chord)
   elseif chord == "Page_Down" then
     move(MAX_ROWS)
   elseif chord == "Left" then
-    adjust(selectedEntry(), -1)
+    -- Left always goes back one level.
+    if pop() then
+      render()
+    end
   elseif chord == "Right" then
-    adjust(selectedEntry(), 1)
+    -- Right opens categories and choice lists; it never changes a value.
+    local e = selectedEntry()
+    if e and (e.node.kind == "category" or e.node.kind == "choice") then
+      activate(e)
+    end
   elseif chord == "alt+Left" or chord == "alt+Up" then
     if not pop() then
       closePalette()
@@ -1120,18 +1090,14 @@ function onOpen(context)
   isOpen = true
   closing = false
   held = nil
-  if context == "__reopen" and root then
-    -- Escape-back: keep the navigation state.
-  else
-    buildRoot()
-    values = {}
-    setAt = {}
-    optionCache = {}
-    resetToRoot()
-    preload(root)
-    if context and context ~= "" then
-      openPath(context)
-    end
+  buildRoot()
+  values = {}
+  setAt = {}
+  optionCache = {}
+  resetToRoot()
+  preload(root)
+  if context and context ~= "" then
+    openPath(context)
   end
   searchGen += 1
   lastRefresh = noctalia.nowMs()
@@ -1144,23 +1110,17 @@ function onClose()
   held = nil
   renderQueued = false
   panel.setNeedsFrameTick(false)
-  local intent = noctalia.state.get("closeIntent")
-  local intentional = closing or (type(intent) == "number" and noctalia.nowMs() - intent < 1500)
   closing = false
-  if intentional then
-    resetToRoot()
-    return
+  -- Every close (Escape, Super+P, outside click, running an action) starts over.
+  resetToRoot()
+end
+
+-- Automation / testing: noctalia msg plugin <id>:panel all key <chord>
+-- (any chord from capture_keys, e.g. Down, Return, Left).
+function onIpc(event, payload)
+  if event == "key" and isOpen and payload then
+    handleKey(U.trim(payload))
   end
-  -- Escape (host-owned) or another panel replaced us.
-  if editing then
-    cancelEdit()
-  elseif confirmUid then
-    confirmUid = nil
-  elseif not pop() then
-    resetToRoot()
-    return
-  end
-  noctalia.state.set("reopen", noctalia.nowMs())
 end
 
 -- Second ticks while open: re-read visible values now and then.

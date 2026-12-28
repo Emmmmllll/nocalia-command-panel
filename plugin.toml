@@ -2,7 +2,7 @@
 # commands (Super+P). Categories open "one tab deeper" inside the same panel.
 #
 #   panel.luau    - the palette UI (search, navigation, inline editors)
-#   service.luau  - Super+P toggle, Escape-goes-back reopen, single-monitor mode
+#   service.luau  - Super+P toggle, single-monitor mode
 #   blackout.luau - per-output black overlay used by single-monitor mode
 #   lib/          - catalog (built-in commands) + custom JSON commands loader
 #
@@ -11,7 +11,7 @@
 
 id = "emmmmllll/command-palette"
 name = "Command Palette"
-version = "1.1.0"
+version = "1.2.0"
 plugin_api = 56
 author = "Emmmmllll"
 license = "MIT"
@@ -67,10 +67,7 @@ placement = "floating"
 position = "center"
 open_near_click = false
 keyboard_focus = "exclusive"
-# Escape always closes plugin panels (host rule). The palette turns an Escape on a
-# sub-level into "back" by reopening itself one level up, so an outside click must
-# not close it as well - otherwise the two could not be told apart.
-dismiss_on_outside_click = false
+dismiss_on_outside_click = true
 capture_keys = [
   "Up", "Down", "Left", "Right",
   "Return", "KP_Enter",
