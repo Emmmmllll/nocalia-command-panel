@@ -19,6 +19,7 @@
 local U = require("./lib/util.luau")
 local Catalog = require("./lib/catalog.luau")
 local Custom = require("./lib/custom.luau")
+local Manage = require("./lib/manage.luau")
 
 local ROW_H = 50
 local MAX_ROWS = 9
@@ -92,6 +93,7 @@ local function childrenOf(node)
 end
 
 local render -- forward
+local pop -- forward
 
 -- Async results arrive in bursts; coalesce them into one render per frame
 -- (every callback has a 12 ms CPU budget).
@@ -214,6 +216,11 @@ local function makeCtx(entry)
     close = function()
       closing = true
       panel.close()
+    end,
+    -- Leave the current level (e.g. after deleting the item it edits).
+    back = function()
+      pop()
+      render()
     end,
   }
 end
@@ -376,9 +383,11 @@ local function pushEntry(entry)
   confirmUid = nil
 end
 
-local function pop()
+pop = function()
   if #stack > 1 then
     table.remove(stack)
+    -- Dynamic lists are re-read on the way back, so edits made below show up.
+    ensureLoaded(top().node, true)
     itemsDirty = true
     searchGen += 1
     confirmUid = nil
@@ -400,36 +409,114 @@ local function resetToRoot()
   searchGen += 1
 end
 
-local function buildRoot()
-  root = Catalog.build({
-    singleMonitor = {
+-- Plugin settings, editable from the palette and from Noctalia's settings window
+-- (both write [plugin_settings."<id>"] in settings.toml).
+local function settingPath(key)
+  return 'plugin_settings."' .. U.PLUGIN .. '".' .. key
+end
+
+local function writeSetting(key, literal)
+  U.msg({ "config-set", settingPath(key), literal }, function(out, code)
+    if code ~= 0 or string.find(out, "^error") then
+      noctalia.notifyError("Palette settings", U.trim(out))
+    end
+  end)
+end
+
+local function settingsCategory()
+  return Catalog.cat("settings", "Settings", "settings", {
+    {
+      id = "commands-file",
+      title = "Custom commands file",
+      glyph = "file-code",
+      kind = "text",
+      placeholder = "~/.config/noctalia/command-palette.json",
+      subtitle = "Created from the example the first time it is missing",
       get = function(cb)
-        local s = noctalia.state.get("single")
-        cb(type(s) == "table" and s.enabled == true)
+        cb(noctalia.getConfig("commands_file") or "")
       end,
       set = function(v)
-        noctalia.state.set("cmd", { action = v and "single-on" or "single-off", nonce = noctalia.nowMs() })
+        v = U.trim(v)
+        if v ~= "" then
+          writeSetting("commands_file", U.tomlString(v))
+        end
       end,
     },
-  })
-  root.children = root.children or {}
-  local file = noctalia.getConfig("commands_file") or "~/.config/noctalia/command-palette.json"
-  local count, err = Custom.attach(root, file)
-  customError = err
-  table.insert(root.children, Catalog.cat("palette", "Command Palette", "command", {
-    Catalog.act("edit-commands", "Edit custom commands", "edit", function()
-      local path = noctalia.expandPath(file)
-      if not noctalia.fileExists(path) then
-        local example = noctalia.readFile((noctalia.pluginDir() or "") .. "/commands.example.json")
-        if example then
-          noctalia.writeFile(path, example)
-        end
-      end
-      noctalia.openPath(path)
-    end, { subtitle = file .. " · " .. tostring(count) .. " custom item(s)" }),
-    Catalog.act("palette-settings", "Palette settings", "settings", function()
+    Catalog.tog("close-after-action", "Close after running an action", "door-exit", function(cb)
+      cb(noctalia.getConfig("close_after_action") ~= false)
+    end, function(v)
+      writeSetting("close_after_action", v and "true" or "false")
+    end, { subtitle = "Toggles, numbers and choices always keep the palette open" }),
+    Catalog.num("max-results", "Maximum results", "list-numbers", function(cb)
+      cb(noctalia.getConfig("max_results") or 80)
+    end, function(v)
+      writeSetting("max_results", tostring(math.floor(v)))
+    end, { min = 10, max = 400, step = 10, unit = "" }),
+    Catalog.num("blackout-opacity", "Single monitor: blackout opacity", "contrast", function(cb)
+      cb(math.floor((noctalia.getConfig("blackout_opacity") or 1.0) * 100 + 0.5))
+    end, function(v)
+      writeSetting("blackout_opacity", string.format("%.2f", v / 100))
+    end, { min = 30, max = 100, step = 5, unit = "%", subtitle = "Below 100 % the inactive monitors are only dimmed" }),
+    Catalog.act("open-noctalia-settings", "Open in Noctalia settings", "external-link", function()
       noctalia.openSettings()
     end),
+  }, { keywords = "settings einstellungen options preferences" })
+end
+
+local SINGLE_MONITOR = {
+  get = function(cb)
+    local s = noctalia.state.get("single")
+    cb(type(s) == "table" and s.enabled == true)
+  end,
+  set = function(v)
+    noctalia.state.set("cmd", { action = v and "single-on" or "single-off", nonce = noctalia.nowMs() })
+  end,
+}
+
+local function ensureCommandsFile(file)
+  local path = noctalia.expandPath(file)
+  if noctalia.fileExists(path) then
+    return
+  end
+  local example = noctalia.readFile((noctalia.pluginDir() or "") .. "/commands.example.json")
+  if example then
+    local dir = string.match(path, "^(.*)/[^/]*$")
+    if dir then
+      noctalia.mkdirAll(dir)
+    end
+    noctalia.writeFile(path, example)
+  end
+end
+
+local function buildRoot()
+  root = Catalog.build({})
+  root.children = root.children or {}
+  local file = noctalia.getConfig("commands_file") or "~/.config/noctalia/command-palette.json"
+  ensureCommandsFile(file)
+  local _, err = Custom.attach(root, file, { builtins = { ["single-monitor"] = SINGLE_MONITOR } })
+  customError = err
+  table.insert(root.children, Catalog.cat("palette", "Command Palette", "command", {
+    Manage.category({
+      file = file,
+      builtins = Custom.BUILTINS,
+      categories = function()
+        -- Static categories as "Show in" targets: { path = "network/vpn", label = "Network › VPN" }.
+        local out = {}
+        local function walk(node, path, label)
+          for _, c in ipairs(node.children or {}) do
+            if c.kind == "category" and not c.load and c.id ~= "palette" then
+              local p = path and (path .. "/" .. c.id) or c.id
+              local l = label and (label .. " › " .. c.title) or c.title
+              table.insert(out, { path = p, label = l })
+              walk(c, p, l)
+            end
+          end
+        end
+        walk(root, nil, nil)
+        return out
+      end,
+    }),
+    settingsCategory(),
   }, { keywords = "custom commands palette" }))
   if customError then
     table.insert(root.children, 1, Catalog.info("Custom commands: " .. customError, file, "alert-triangle"))
@@ -1097,7 +1184,7 @@ noctalia.state.watch("single", function(s)
     return
   end
   for _, e in ipairs(items) do
-    if e.node.id == "toggle-single-monitor" then
+    if e.node.builtin == "single-monitor" then
       values[e.uid] = s.enabled == true
     end
   end

@@ -16,7 +16,8 @@
 --       "on": "...", "off": "...",      -- toggle (instead of set)
 --       "min": 0, "max": 100, "step": 5, "unit": "%",
 --       "options": ["a", {"value": "b", "label": "B"}], "options_cmd": "shell, one option per line",
---       "password": true, "placeholder": "..." }
+--       "password": true, "placeholder": "...",
+--       "builtin": "single-monitor" }   -- toggle wired to a feature of this plugin
 --   ]
 -- }
 
@@ -150,6 +151,14 @@ local function options(spec)
   return {}
 end
 
+-- Plugin features a custom toggle can be wired to with "builtin": "<name>".
+-- Filled by M.attach from the env the panel passes in.
+local builtins = {}
+
+M.BUILTINS = {
+  { value = "single-monitor", label = "Single monitor mode" },
+}
+
 local function toNode(spec)
   if type(spec) ~= "table" or type(spec.title) ~= "string" then
     return nil
@@ -196,6 +205,14 @@ local function toNode(spec)
         runCmd(spec.run, "", spec.title)
       end
     end
+  elseif kind == "toggle" and type(spec.builtin) == "string" and spec.builtin ~= "" then
+    local b = builtins[spec.builtin]
+    if not b then
+      return nil
+    end
+    node.builtin = spec.builtin
+    node.get = b.get
+    node.set = b.set
   elseif kind == "toggle" or kind == "number" or kind == "text" or kind == "choice" then
     node.get = getter(spec, kind)
     node.set = setter(spec, kind)
@@ -231,8 +248,10 @@ local function findById(node, path)
   return cur
 end
 
+-- env.builtins = { ["single-monitor"] = { get(cb), set(bool) } }
 -- Returns (count, errorMessage?).
-function M.attach(root, path)
+function M.attach(root, path, env)
+  builtins = (env and env.builtins) or {}
   path = noctalia.expandPath(path or "")
   if path == "" or not noctalia.fileExists(path) then
     return 0, nil

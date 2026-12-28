@@ -81,10 +81,19 @@ sections, control center tabs, panels, plugins, log level, generic `config-set`)
 
 ### Custom commands
 
-Add your own entries in the JSON file named by the `commands_file` setting
-(default `~/.config/noctalia/command-palette.json`). The file is re-read every time
-the palette opens. **Command Palette › Edit custom commands** creates it from
-[`commands.example.json`](commands.example.json) if it does not exist yet.
+Add your own entries under **Command Palette › Manage custom commands**:
+
+- **Add command**: type a title and press Enter; open the new entry to configure it.
+- Opening an entry shows an editor with the fields for its type (title, type, the
+  category it appears in, icon, commands, config path, range, options, …).
+  Categories can be edited recursively, including their children.
+- **Delete command** removes it (press Enter twice).
+
+Changes are saved to the JSON file named by the `commands_file` setting (default
+`~/.config/noctalia/command-palette.json`) immediately; the command tree picks them up
+the next time the palette opens. The file is created from
+[`commands.example.json`](commands.example.json) the first time it is missing, and it can
+also be edited by hand:
 
 ```json
 {
@@ -114,14 +123,21 @@ the palette opens. **Command Palette › Edit custom commands** creates it from
 | `min`, `max`, `step`, `unit` | Number |
 | `options`, `options_cmd` | Choice: a list (strings or `{ "value", "label" }`), or a command printing one option per line |
 | `password`, `placeholder` | Text |
+| `builtin` | Toggle wired to a feature of this plugin instead of commands. Currently `single-monitor` |
 
 ### Single-monitor mode
 
-**Display › Single monitor mode** (search `toggle-single-monitor`) or IPC. Every monitor
+The example commands file adds **Display › Single monitor mode** (search
+`toggle-single-monitor`) as a custom toggle with `"builtin": "single-monitor"`, so it can be
+moved, renamed or removed like any other custom command. The IPC events below work
+regardless. Every monitor
 except the focused one is covered by a black overlay, and the overlay follows monitor
 focus. The state survives restarts.
 
 ## Settings
+
+Edit them in the palette under **Command Palette › Settings**, or in Noctalia's settings
+window (Settings › Plugins, gear icon on this plugin). Both write the same values.
 
 | Setting | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -150,8 +166,9 @@ noctalia msg plugin emmmmllll/command-palette:service all single-monitor-off
   re-read every 3 seconds. Nothing runs in the background except the service, which reads
   the niri event stream.
 - **Files:** reads the custom commands file and the wallpaper directory. Writes the custom
-  commands file only when you choose "Edit custom commands" and it does not exist yet, and
-  writes `state.json` (single-monitor on/off) in the plugin data directory.
+  commands file when it is missing (copied from the example) and whenever you add, edit or
+  delete a command in the palette, `state.json` (single-monitor on/off) in the plugin data
+  directory, and the plugin settings through `noctalia msg config-set`.
 - **Network:** none.
 - **Escape:** Noctalia reserves Escape for closing panels. On a sub-level the palette closes
   and immediately reopens one level up, so a short close/open animation can be visible.

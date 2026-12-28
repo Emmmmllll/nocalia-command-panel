@@ -1,6 +1,16 @@
 {
   "items": [
     {
+      "id": "toggle-single-monitor",
+      "parent": "display",
+      "title": "Single monitor mode",
+      "subtitle": "Only the focused monitor shows content; it follows focus",
+      "glyph": "device-desktop",
+      "keywords": "toggle-single-monitor focus blackout monitor",
+      "type": "toggle",
+      "builtin": "single-monitor"
+    },
+    {
       "parent": "session",
       "title": "Reboot to Windows",
       "glyph": "brand-windows",

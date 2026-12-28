@@ -469,8 +469,9 @@ end
 
 -- ── tree ────────────────────────────────────────────────────────────────────
 
--- singleMonitor: { get(cb), set(bool) } supplied by the panel (talks to the service).
-function M.build(env)
+-- Single-monitor mode is offered to custom commands as `"builtin": "single-monitor"`
+-- (see custom.luau), so it can be placed, renamed or removed like any custom entry.
+function M.build(_env)
   local root = cat("root", "Command Palette", "command", {
     cat("network", "Network", "network", {
       ipcToggle("wifi", "Wi-Fi", "wifi", "wifi-status", "wifi-enable", "wifi-disable", { keywords = "wlan wireless funk" }),
@@ -561,10 +562,6 @@ function M.build(env)
     }, { keywords = "musik player" }),
 
     cat("display", "Display", "device-desktop", {
-      tog("toggle-single-monitor", "Single monitor mode", "device-desktop", env.singleMonitor.get, env.singleMonitor.set, {
-        keywords = "toggle-single-monitor focus fokus blackout monitor aus",
-        subtitle = "Only the focused monitor shows content; it follows focus",
-      }),
       tog("nightlight", "Night light", "moon", function(cb)
         cb(noctalia.nightlight.state().enabled)
       end, function(v)
